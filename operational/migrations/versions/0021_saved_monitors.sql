@@ -222,6 +222,9 @@ BEGIN
  IF EXISTS(SELECT FROM monitor_archive WHERE monitor_id=m) OR mv.version_no<>(SELECT max(version_no) FROM monitor_version WHERE monitor_id=m)
  OR EXISTS(SELECT FROM aspect WHERE aspect_id=mv.aspect_id AND archived_at IS NOT NULL) THEN RETURN jsonb_build_object('code',409); END IF;
  IF NOT (mv.payload->>'supported')::bool THEN RETURN jsonb_build_object('code',422,'reason','UNSUPPORTED_DEFINITION'); END IF;
+ IF (mv.payload->>'profile_sha256',mv.payload->>'profile',mv.payload->>'threshold_set',mv.payload->>'aggregation')
+ IS DISTINCT FROM (decision_profile_sha(),'aspect-linear-lexical-v1','calibrated-v1','aggregate-1')
+ THEN RETURN jsonb_build_object('code',422,'reason','PROFILE_UNAVAILABLE'); END IF;
  IF EXISTS(SELECT FROM monitor_run rr JOIN analysis_run j ON (j.workspace_id,j.id)=(w,rr.decision_id)
  WHERE rr.version_id=v AND (j.status IN ('queued','running') OR rr.snapshot_id=s AND j.status='succeeded'))
  THEN RETURN jsonb_build_object('code',409,'reason','ALREADY_REQUESTED'); END IF;
@@ -348,6 +351,9 @@ BEGIN
  SELECT * INTO STRICT m FROM monitor_run WHERE (workspace_id,decision_id)=(w,r);
  SELECT * INTO STRICT b FROM decision_binding WHERE (workspace_id,run_id)=(w,r);
  SELECT * INTO old FROM monitor_run WHERE id=m.parent;
+ IF NOT EXISTS(SELECT FROM monitor_version v WHERE v.version_id=m.version_id
+  AND (v.aspect_version_id,v.aspect_digest,v.payload->>'profile',v.payload->>'profile_sha256',v.payload->>'threshold_set')
+     =(b.version_id,b.digest,b.profile,b.profile_sha256,b.threshold_set)) THEN RAISE EXCEPTION 'monitor_profile_mismatch'; END IF;
  summary:=b.manifest->'summary';
  IF summary IS NULL OR b.manifest#>>'{runtime,dtype}' IS DISTINCT FROM 'float64' OR b.manifest->>'manifest_sha256'<>m.manifest_sha OR b.manifest->>'snapshot_sha256'<>m.snapshot_sha THEN RAISE EXCEPTION 'monitor_manifest_mismatch'; END IF;
  IF old.id IS NOT NULL THEN

@@ -272,6 +272,12 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
             assert resp.status_code == 200, (resp.status_code, resp.text)
             return resp.json()
 
+        from psycopg.types.json import Jsonb
+
+        for definition in definitions().values():
+            assert db.execute(
+                "SELECT monitor_supported('manual',aspect_digest(%s))", (Jsonb(definition),)
+            ).fetchone()[0]
         post(base, new | {"selection": "unknown"}, 422)
         saved = post(base, new, 201)
         url = base + "/" + saved["monitor_id"]
@@ -281,6 +287,26 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
             (w, src),
         )
         assert get(url)["state"] == "NEW_DELIVERY_AVAILABLE"
+        original = db.execute(
+            "SELECT pg_get_functiondef('decision_profile_sha()'::regprocedure)"
+        ).fetchone()[0]
+        try:
+            db.execute(
+                "CREATE OR REPLACE FUNCTION decision_profile_sha() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT repeat('0',64) $$"
+            )
+            refusal = post(
+                url + "/runs",
+                src_args
+                | {
+                    "version_id": saved["version_id"],
+                    "snapshot_id": a,
+                    "idempotency_key": str(uuid4()),
+                },
+                422,
+            )
+            assert refusal["error"] == "PROFILE_UNAVAILABLE"
+        finally:
+            db.execute(original)
         v = saved["version_id"]
 
         def start(s, parent=None, mon_version=v):

@@ -11,16 +11,16 @@ from pydantic import Field
 from . import aspects, signals, store
 
 
-class Scope(aspects.Strict):
+class MonitorScope(aspects.Strict):
     source_id: UUID
 
 
-class Selection(Scope):
+class MonitorSelection(MonitorScope):
     version_id: UUID | None = None
     offset: int = Field(default=0, ge=0, le=2**31 - 1)
 
 
-class Definition(Scope):
+class MonitorDefinition(MonitorScope):
     name: str = Field(min_length=1, max_length=240)
     aspect_id: UUID
     aspect_version_id: UUID
@@ -29,40 +29,40 @@ class Definition(Scope):
     min_eligible: int = Field(ge=1, le=10000, strict=True)
 
 
-class Edit(Definition):
+class MonitorEdit(MonitorDefinition):
     expected_version_id: UUID
 
 
-class Archive(Scope):
+class MonitorArchive(MonitorScope):
     expected_version_id: UUID
 
 
-class Start(Scope):
+class MonitorStart(MonitorScope):
     version_id: UUID
     snapshot_id: UUID
     parent_run_id: UUID | None = None
     idempotency_key: UUID
 
 
-class Saved(aspects.Strict):
+class MonitorSaved(aspects.Strict):
     code: int
     monitor_id: UUID
     version_id: UUID
 
 
-class Started(aspects.Strict):
+class MonitorStarted(aspects.Strict):
     code: int
     run_id: UUID
     decision_run_id: UUID
 
 
-class Page(aspects.Strict):
+class MonitorPage(aspects.Strict):
     total: int = Field(ge=0)
     offset: int = Field(ge=0)
     rows: list[dict[str, Any]] = Field(max_length=25)
 
 
-class Overview(aspects.Strict):
+class MonitorOverview(aspects.Strict):
     monitor_id: UUID
     version_id: UUID
     version_no: int
@@ -78,7 +78,7 @@ class Overview(aspects.Strict):
     schedule: Literal["MANUAL_ONLY"]
 
 
-class Run(aspects.Strict):
+class MonitorRun(aspects.Strict):
     run_id: UUID
     monitor_version_id: UUID
     decision_run_id: UUID
@@ -214,50 +214,50 @@ def install(app, authenticated, key, cookie, local, read_contract, write_contrac
                     return detail
             return page(cur, w, p, q.source_id, m, q.version_id, section, q.offset, run)
 
-    @app.get(base, response_model=Page, **read)
-    def catalog(workspace: UUID, project: UUID, request: Request, q: Annotated[Selection, Query()]):
+    @app.get(base, response_model=MonitorPage, **read)
+    def catalog(workspace: UUID, project: UUID, request: Request, q: Annotated[MonitorSelection, Query()]):
         return listing(request, workspace, project, q, None, "catalog")
 
-    @app.get(base + "/{monitor}", response_model=Overview, **read)
+    @app.get(base + "/{monitor}", response_model=MonitorOverview, **read)
     def overview(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         request: Request,
-        q: Annotated[Selection, Query()],
+        q: Annotated[MonitorSelection, Query()],
     ):
         return listing(request, workspace, project, q, monitor, "overview")
 
-    @app.get(base + "/{monitor}/runs/{run}", response_model=Run, **read)
+    @app.get(base + "/{monitor}/runs/{run}", response_model=MonitorRun, **read)
     def detail(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         run: UUID,
         request: Request,
-        q: Annotated[Selection, Query()],
+        q: Annotated[MonitorSelection, Query()],
     ):
         return listing(request, workspace, project, q, monitor, "run", run)
 
-    @app.get(base + "/{monitor}/runs/{run}/delta", response_model=Page, **read)
+    @app.get(base + "/{monitor}/runs/{run}/delta", response_model=MonitorPage, **read)
     def delta(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         run: UUID,
         request: Request,
-        q: Annotated[Selection, Query()],
+        q: Annotated[MonitorSelection, Query()],
     ):
         return listing(request, workspace, project, q, monitor, "delta", run)
 
-    @app.get(base + "/{monitor}/{section}", response_model=Page, **read)
+    @app.get(base + "/{monitor}/{section}", response_model=MonitorPage, **read)
     def pages(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         section: Literal["versions", "snapshots", "history"],
         request: Request,
-        q: Annotated[Selection, Query()],
+        q: Annotated[MonitorSelection, Query()],
     ):
         return listing(request, workspace, project, q, monitor, section)
 
@@ -282,49 +282,49 @@ def install(app, authenticated, key, cookie, local, read_contract, write_contrac
             ).fetchone()["data"]
             return command(response, result)
 
-    @app.post(base, status_code=201, response_model=Saved, **write)
+    @app.post(base, status_code=201, response_model=MonitorSaved, **write)
     def create(
         workspace: UUID,
         project: UUID,
         request: Request,
         response: Response,
-        data: Definition,
+        data: MonitorDefinition,
         _: Annotated[Empty, Query()],
     ):
         return save(workspace, project, None, request, response, data, False)
 
-    @app.post(base + "/{monitor}/versions", status_code=201, response_model=Saved, **write)
+    @app.post(base + "/{monitor}/versions", status_code=201, response_model=MonitorSaved, **write)
     def edit(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         request: Request,
         response: Response,
-        data: Edit,
+        data: MonitorEdit,
         _: Annotated[Empty, Query()],
     ):
         return save(workspace, project, monitor, request, response, data, False)
 
-    @app.post(base + "/{monitor}/archive", response_model=Saved, **write)
+    @app.post(base + "/{monitor}/archive", response_model=MonitorSaved, **write)
     def archive(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         request: Request,
         response: Response,
-        data: Archive,
+        data: MonitorArchive,
         _: Annotated[Empty, Query()],
     ):
         return save(workspace, project, monitor, request, response, data, True)
 
-    @app.post(base + "/{monitor}/runs", status_code=202, response_model=Started, **write)
+    @app.post(base + "/{monitor}/runs", status_code=202, response_model=MonitorStarted, **write)
     def start(
         workspace: UUID,
         project: UUID,
         monitor: UUID,
         request: Request,
         response: Response,
-        data: Start,
+        data: MonitorStart,
         _: Annotated[Empty, Query()],
     ):
         # Release broker/read authority before entering the writer transaction on either SQL path.
