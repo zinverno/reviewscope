@@ -368,12 +368,14 @@ BEGIN
  encode(sha256(convert_to(coalesce(string_agg(topic_hash(to_jsonb(x)),'' ORDER BY identity_id),''),'UTF8')),'hex'),
  count(target_version_id),count(previous_version_id) INTO totals,delta_sha,target_count,previous_count FROM changes x;
  IF target_count<>(summary->>'N_accepted')::int OR old.id IS NOT NULL AND previous_count<>(SELECT cardinality(version_ids) FROM snapshot WHERE (workspace_id,id)=(w,old.snapshot_id)) THEN RAISE EXCEPTION 'monitor_delta_mismatch'; END IF;
+ -- Empty provenance on a full run must not drive a scan of all decision rows.
  SELECT count(*),count(*) FILTER(WHERE x.outcome<>'excluded_blank'),bool_and(h.parent_decision=old.decision_id
  AND monitor_row_sha(x)=h.parent_row_sha AND monitor_row_sha(y)=h.parent_row_sha),
  encode(sha256(convert_to(coalesce(string_agg(topic_hash(jsonb_build_array(h.version_id,h.parent_decision,h.parent_row_sha)),'' ORDER BY h.version_id),''),'UTF8')),'hex')
  INTO used,used_eligible,valid,provenance_sha FROM monitor_reuse h JOIN decision_row x USING(workspace_id,run_id,version_id)
  JOIN decision_row y ON (y.workspace_id,y.run_id,y.version_id)=(w,h.parent_decision,h.version_id)
- WHERE (h.workspace_id,h.run_id)=(w,r);
+ WHERE (h.workspace_id,h.run_id)=(w,r)
+ AND EXISTS(SELECT FROM monitor_reuse probe WHERE (probe.workspace_id,probe.run_id)=(w,r));
  IF valid IS FALSE OR used>0 AND prev_runtime IS DISTINCT FROM b.manifest->'runtime'
  OR prev_runtime=b.manifest->'runtime' AND used<>coalesce((totals->>'unchanged_version')::int,0) THEN RAISE EXCEPTION 'monitor_provenance_mismatch'; END IF;
  RETURN jsonb_build_object('schema','monitor-receipt-1','run_id',m.id,'decision_run_id',r,'monitor_id',m.monitor_id,
@@ -398,6 +400,10 @@ BEGIN
 END $$;
 CREATE TRIGGER monitor_publish AFTER UPDATE OF status ON analysis_run FOR EACH ROW WHEN
  (NEW.job_kind='snapshot_aspect_decision_v1' AND OLD.status='running' AND NEW.status='succeeded') EXECUTE FUNCTION monitor_publish();
+
+-- live_job selects by the unique run key and an exact lease. Its default 1000-row
+-- estimate triggers JIT for unvisited input branches on a cold 10k delivery in PG16.
+ALTER FUNCTION live_job(uuid,uuid,uuid) ROWS 1;
 
 -- The presence flag avoids any changes to the original PR-22 child or its normal projection.
 ALTER FUNCTION job_input(uuid,uuid,uuid) RENAME TO pre_monitor_input;
@@ -623,7 +629,7 @@ BEGIN
   EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',tab);
   EXECUTE format('REVOKE ALL ON %I FROM PUBLIC,rs_runtime,rs_upload,rs_worker,rs_retention',tab);
   predicate:=CASE WHEN tab='monitor_run' THEN '(workspace_id,decision_id) IN (SELECT * FROM monitor_export_runs())'
-   WHEN tab IN ('monitor_receipt','monitor_reuse') THEN '(workspace_id,run_id) IN (SELECT * FROM monitor_export_runs()) AND EXISTS(SELECT FROM decision_binding b WHERE b.workspace_id='||tab||'.workspace_id AND b.run_id='||tab||'.run_id AND b.manifest IS NOT NULL)'
+   WHEN tab IN ('monitor_receipt','monitor_reuse') THEN '(workspace_id,run_id) IN (SELECT * FROM monitor_export_runs()) AND (workspace_id,run_id) IN (SELECT b.workspace_id,b.run_id FROM decision_binding b WHERE b.manifest IS NOT NULL)'
    ELSE '(workspace_id,source_id) IN (SELECT * FROM monitor_export_sources())' END;
   EXECUTE format('CREATE POLICY owner_export ON %I FOR SELECT TO rs_retention USING (%s)',tab,predicate);
   EXECUTE format('GRANT SELECT ON %I TO rs_retention',tab);

@@ -9,6 +9,7 @@ from threading import Event
 from time import monotonic, process_time
 from uuid import uuid4
 
+import psycopg
 import pytest
 
 from operational import worker
@@ -16,6 +17,7 @@ from operational.tests.monitor_resource_fixture import resource_pair
 from operational.tests.test_access import key  # noqa: F401
 from operational.tests.test_decision_storage import cabinet, enqueue, page
 from operational.tests.test_deliveries import call
+from operational.tests.test_retention import ask
 from reviewscope.aspect_decisions import definitions
 
 
@@ -74,6 +76,82 @@ def explain_delta(db, w, src, a, b, profile):
             )
 
 
+def explain_publication_reads(db, reader, web, w, project, src, monitor, version, run, profile):
+    decision, member = db.execute(
+        """SELECT r.decision_id,h.version_id FROM monitor_run r JOIN monitor_reuse h
+           ON (h.workspace_id,h.run_id)=(r.workspace_id,r.decision_id)
+           WHERE r.id=%s ORDER BY h.version_id LIMIT 1""",
+        (run,),
+    ).fetchone()
+    request = ask(web, w, "source", src, "export")
+    with psycopg.connect(user="rs_retention", autocommit=True) as owner:
+        owner.execute("SELECT set_config('rs.export_request',%s,false)", (request["id"],))
+        queries = (
+            (
+                "catalog",
+                reader,
+                "SELECT monitor_page(%s,%s,%s,NULL,NULL,'catalog',0,NULL)",
+                (w, project, src),
+            ),
+            (
+                "detail",
+                reader,
+                "SELECT monitor_page(%s,%s,%s,%s,%s,'run',0,%s)",
+                (w, project, src, monitor, version, run),
+            ),
+            ("manifest", db, "SELECT monitor_document(%s,%s)", (w, decision)),
+            (
+                "owner-provenance",
+                owner,
+                """SELECT row_to_json(r)::text FROM
+              (SELECT * FROM monitor_reuse ORDER BY run_id,version_id) r""",
+                (),
+            ),
+        )
+        assert owner.execute(
+            "SELECT count(*) FROM monitor_reuse WHERE (workspace_id,run_id,version_id)=(%s,%s,%s)",
+            (w, decision, member),
+        ).fetchone() == (1,)
+        for analyzed in (False, True):
+            if analyzed:
+                db.execute(
+                    "ANALYZE monitor,monitor_run,monitor_reuse,monitor_receipt,decision_binding,decision_row"
+                )
+            for mode in ("force_generic_plan", "force_custom_plan"):
+                for label, conn, query, params in queries:
+                    with conn.transaction():
+                        conn.execute("SET LOCAL statement_timeout=10000")
+                        conn.execute("SET LOCAL random_page_cost=20")
+                        conn.execute("SET LOCAL plan_cache_mode=" + mode)
+                        plan = conn.execute(
+                            "EXPLAIN (ANALYZE,BUFFERS,SETTINGS,FORMAT JSON) " + query,
+                            params,
+                            prepare=True,
+                        ).fetchone()[0][0]
+                    assert plan["Execution Time"] < 10000
+                    if label == "owner-provenance":
+                        assert plan["Plan"]["Actual Rows"] == 19000
+                        nodes = [plan["Plan"]]
+                        while nodes:
+                            node = nodes.pop()
+                            nodes.extend(node.get("Plans", []))
+                            if node.get("Relation Name") == "decision_binding":
+                                assert node["Actual Loops"] <= 4
+                    print(
+                        json.dumps(
+                            dict(
+                                monitor_operation=label,
+                                profile=profile,
+                                mode=mode,
+                                analyzed=analyzed,
+                                ms=plan["Execution Time"],
+                                blocks=plan["Plan"]["Shared Hit Blocks"],
+                            )
+                        ),
+                        flush=True,
+                    )
+
+
 @pytest.mark.parametrize(
     "profile",
     ["small"]
@@ -81,7 +159,14 @@ def explain_delta(db, w, src, a, b, profile):
 )
 def test_monitor_resource(db, tmp_path, key, profile):  # noqa: F811
     with (
-        cabinet(db, tmp_path, key, definition=definitions()["queue"]) as (s, reader, _, root, _, p),
+        cabinet(db, tmp_path, key, definition=definitions()["queue"]) as (
+            s,
+            reader,
+            _,
+            root,
+            web,
+            p,
+        ),
         worker.connect() as conn,
     ):
         w, src, _, aspect, version = s
@@ -96,6 +181,12 @@ def test_monitor_resource(db, tmp_path, key, profile):  # noqa: F811
                 "review_version",
                 "review_identity",
                 "import_row",
+                "monitor",
+                "monitor_run",
+                "monitor_reuse",
+                "monitor_receipt",
+                "decision_binding",
+                "decision_row",
             ):
                 db.execute(f"ALTER TABLE {table} SET (autovacuum_enabled=false)")
             inputs = list(resource_pair(tmp_path, profile))
@@ -131,6 +222,10 @@ def test_monitor_resource(db, tmp_path, key, profile):  # noqa: F811
         c = admit(c_args)
         b = admit(inputs[1])
         if profile != "small":
+            estimate = db.execute(
+                "EXPLAIN (FORMAT JSON) SELECT * FROM live_job(%s,%s,%s)", (w, uuid4(), uuid4())
+            ).fetchone()[0][0]["Plan"]
+            assert estimate["Plan Rows"] == 1
             explain_delta(db, w, src, a, b, profile)
         samples = []
 
@@ -206,4 +301,5 @@ def test_monitor_resource(db, tmp_path, key, profile):  # noqa: F811
                 unlinked_observation=200,
             )
             assert receipt["reused_eligible"] == 9000 and receipt["computed_eligible"] == 1000
+            explain_publication_reads(db, reader, web, w, p, src, m, v, rid, profile)
         print(json.dumps({"monitor_measurements": samples}), flush=True)
