@@ -224,7 +224,7 @@ def verify_browser_lifecycle(db, web, tmp_path, monkeypatch, root, w, s, draft_u
             assert recovered_api.get(evidence_url).status_code == recovered_api.get(context_url).status_code == 401
 
 
-@pytest.mark.parametrize("scenario", ["cabinet", "decisions", "topics", "monitors"])
+@pytest.mark.parametrize("scenario", ["cabinet", "decisions", "topics", "monitors", "monitor_pilot"])
 def test_cabinet_native(db, tmp_path, monkeypatch, key, scenario):  # noqa: F811
     """Drive the built cabinet against the TLS launcher, live broker and bounded worker."""
     import json
@@ -345,7 +345,22 @@ def test_cabinet_native(db, tmp_path, monkeypatch, key, scenario):  # noqa: F811
             "candidate_allowed,decision_allowed,human_review_allowed,relation_allowed) VALUES (%s,%s,%s,true,true,true,true,true)",
             (aw, source, hashlib.sha256((decisions / "data").read_bytes()).hexdigest()),
         )
-    monitor_definition = period_snapshot = None
+    monitor_definition = period_snapshot = pilot_pair = None
+    walkthrough = scenario == "monitor_pilot" and os.getenv("RS_PILOT_WALKTHROUGH") == "1"
+    if scenario == "monitor_pilot":
+        from operational.tests.monitor_pilot import register_pair, verify_pair
+        from reviewscope.aspect_decisions import definitions
+
+        monitor_definition = definitions()["handover"]
+        pilot_pair = register_pair(registration, tmp_path / "coverage")
+        for name in ("a", "b"):
+            checksum = hashlib.sha256((FIX / f"{name}.csv").read_bytes()).hexdigest()
+            assert db.execute(
+                """UPDATE browser_admission SET candidate_allowed=true,decision_allowed=true,
+                   monitor_allowed=true,human_review_allowed=true
+                   WHERE (workspace_id,source_id,checksum)=(%s,%s,%s) AND evidence_allowed""",
+                (w, s, checksum),
+            ).rowcount == 1
     if scenario == "monitors":
         from operational.tests.test_monitor_periods import ROWS, deliver
 
@@ -507,8 +522,13 @@ with tempfile.TemporaryFile() as stage:
             env["HOME"] = str(browser_home)
             env["NODE_EXTRA_CA_CERTS"] = str(ca)
             env["RS_FIXTURE_CERT"] = str(cert)
+            if walkthrough:
+                assert env.get("DISPLAY"), "The optional walkthrough requires a local X display"
+                env["XAUTHORITY"] = os.environ.get("XAUTHORITY", str(Path.home() / ".Xauthority"))
             inputs = dict(
                 scenario=scenario,
+                pilotPair=pilot_pair,
+                walkthrough=walkthrough,
                 monitorDefinition=monitor_definition,
                 periodSnapshot=period_snapshot,
                 monitorProject=str(db.execute("SELECT project_id FROM source WHERE id=%s",(s,)).fetchone()[0]),
@@ -554,7 +574,11 @@ with tempfile.TemporaryFile() as stage:
                 while native.poll() is None:
                     mode = control.read_text()
                     if mode != previous:
-                        assert mode in {"pause", "ready", "revoked", "ledger", "human_revoked", "monitor_denied", "monitor_a_denied", "monitor_independent"}
+                        if mode == "walkthrough":
+                            assert walkthrough
+                            print("PR-28 · Ваша очередь. Для завершения закройте вкладку Chromium.", flush=True)
+                        else:
+                            assert mode in {"pause", "ready", "revoked", "ledger", "human_revoked", "monitor_denied", "monitor_a_denied", "monitor_independent"}
                         if scenario == "monitors" and mode == "monitor_a_denied":
                             change = db.execute(
                                 """UPDATE browser_admission SET monitor_allowed=false
@@ -586,14 +610,14 @@ with tempfile.TemporaryFile() as stage:
                         )
                         control.with_suffix(".ack").write_text(mode)
                         previous = mode
-                    if mode not in ("ready", "monitor_independent"):
+                    if mode not in ("ready", "monitor_independent", "walkthrough"):
                         time.sleep(0.05)
                         continue
                     # Let the browser close its tab and cancel its first queued attempt before the worker starts.
                     if db.execute(
                         """SELECT (%s OR EXISTS(SELECT FROM analysis_run WHERE status='cancelled'))
                                AND EXISTS(SELECT FROM analysis_run WHERE status='queued')""",
-                        (scenario in ("decisions","monitors"),),
+                        (scenario in ("decisions","monitors","monitor_pilot"),),
                     ).fetchone()[0]:
                         subprocess.run(
                             [sys.executable, "-m", "operational.worker", "--once"],
@@ -613,6 +637,11 @@ with tempfile.TemporaryFile() as stage:
                     ).fetchall()
                     pytest.fail(f"{native.stderr.read()} decision states {diagnostics}")
                 assert native.returncode == 0, native.stderr.read()
+                if scenario == "monitor_pilot":
+                    results = [json.loads(line) for line in native.stdout]
+                    assert [row["engine"] for row in results] == ["chromium", "firefox"]
+                    for row in results:
+                        verify_pair(db, pilot_pair, row["comparisons"])
                 if scenario == "monitors":
                     results = [json.loads(line) for line in native.stdout]
                     print("monitor TLS revocation", results, flush=True)
@@ -634,6 +663,8 @@ with tempfile.TemporaryFile() as stage:
     ])
     if scenario == "monitors":
         expected = initial + [(8,8,0,0)] + [(3,3,0,0),(6,6,0,0)] * 2
+    if scenario == "monitor_pilot":
+        expected = initial + [(3, 3, 0, 0), (6, 6, 0, 0)]
     if scenario == "topics":
         expected = initial + [(2, 2, 0, 0), (6, 6, 0, 0), (6, 6, 0, 0)]
     assert sorted(
@@ -814,3 +845,22 @@ def test_upload_bounds_and_session_revocation(db, tmp_path, monkeypatch, key, ca
         from operational.tests.test_candidate_search import measure_boundary
 
         measure_boundary(db, web, w, s, applied.json()["snapshot_id"])
+
+
+def test_monitor_file_export_boundary(db, tmp_path, monkeypatch, key):  # noqa: F811
+    """A valid PR-10 registration alone cannot enable the private cabinet."""
+    from operational.tests.test_deliveries import call, csv
+
+    args, _, w, src = command(db, tmp_path, kind="file_export")
+    project = db.execute("SELECT project_id FROM source WHERE id=%s", (src,)).fetchone()[0]
+    snap = call([*args, *csv("a"), "--apply"])["snapshot_id"]
+    assert db.execute(
+        "SELECT aspect_project_allowed(%s,%s), monitor_admitted(%s,%s,%s)",
+        (w, project, w, src, snap),
+    ).fetchone() == (False, False)
+    pwd = secrets.token_urlsafe(24)
+    provision(db, "export-owner", pwd, key, workspace=w)
+    with importer(tmp_path, monkeypatch), TestClient(create_app(), base_url=ORIGIN) as web:
+        assert login(web, "export-owner", pwd).status_code == 204
+        targets = web.get(f"{ROOT}/workspaces/{w}/upload-targets")
+        assert targets.status_code == 200 and targets.json() == []
