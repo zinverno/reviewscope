@@ -147,6 +147,9 @@ def export(conn, rid, root, handoff):
             if one(conn, "SELECT to_regclass('public.monitor') IS NOT NULL"):
                 tables.update(monitor="monitor_id", monitor_version="monitor_id,version_no", monitor_archive="monitor_id",
                               monitor_run="created_at,id", monitor_receipt="run_id", monitor_reuse="run_id,version_id")
+            if one(conn, "SELECT to_regclass('public.period_comparison') IS NOT NULL"):
+                tables["period_comparison"] = "created_at,id"
+                omissions.append("comparison_request_keys")
             for table, order in tables.items():
                 run_fields = RUN_FIELDS
                 if table == "analysis_run" and one(
@@ -165,6 +168,7 @@ def export(conn, rid, root, handoff):
                     "decision_row": 'workspace_id,run_id,snapshot_id,version_id,content_sha256,text_sha256,outcome,"start","end",counter_start,counter_end,score,reason',
                     "workspace": "id,name,state,created_at",
                     "analysis_run": run_fields,
+                    "period_comparison": "workspace_id,project_id,source_id,monitor_id,id,created_at,created_by,document,digest",
                     "aspect": "workspace_id,project_id,aspect_id,current_no,created_by,created_at,archived_by,archived_at",
                     "aspect_version": "workspace_id,project_id,aspect_id,version_id,version_no,payload,digest,origin,created_by,created_at",
                     "browser_delivery": "workspace_id,id,source_id,fmt,locations,checksum,fingerprint,diagnostics,expires_at,snapshot_id",

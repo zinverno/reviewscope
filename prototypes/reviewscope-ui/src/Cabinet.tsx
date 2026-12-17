@@ -73,6 +73,13 @@ type Job = {
 };
 const ROOT = "/api/v1";
 const codes: Record<string, string> = {
+	invalid_windows: "Выберите два непустых периода по порядку, без пересечения.",
+	incomplete_or_no_common:
+		"Нет завершённого расчёта или проверенных общих точек.",
+	preview_changed: "Состав или допуски изменились. Проверьте выбор заново.",
+	scope_too_large:
+		"Слишком большой паспорт или список точек для одного сравнения.",
+	key_conflict: "Параметры изменились. Повторите просмотр.",
 	unauthenticated: "Войдите в кабинет.",
 	forbidden: "Действующая роль не разрешает эту операцию.",
 	not_found: "Объект или файл недоступен в выбранной области.",
@@ -128,6 +135,11 @@ function link(changes: Record<string, string>) {
 			"monitor",
 			"monitorVersion",
 			"monitorRun",
+			"compare",
+			"periodSide",
+			"periodGroup",
+			"periodPoint",
+			"periodOffset",
 			"monitorPage",
 			"deliveryPage",
 			"historyPage",

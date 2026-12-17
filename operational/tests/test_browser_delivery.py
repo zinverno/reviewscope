@@ -345,8 +345,13 @@ def test_cabinet_native(db, tmp_path, monkeypatch, key, scenario):  # noqa: F811
             "candidate_allowed,decision_allowed,human_review_allowed,relation_allowed) VALUES (%s,%s,%s,true,true,true,true,true)",
             (aw, source, hashlib.sha256((decisions / "data").read_bytes()).hexdigest()),
         )
-    monitor_definition = None
+    monitor_definition = period_snapshot = None
     if scenario == "monitors":
+        from operational.tests.test_monitor_periods import ROWS, deliver
+
+        period_inputs = tmp_path / "period-inputs"
+        period_inputs.mkdir()
+        period_snapshot = deliver(db, period_inputs, object_root, w, s, ROWS)
         monitor_definition = json.loads(Path("src/reviewscope/resources/decision-definitions.json").read_bytes())["queue"]
         for name in ("a", "b"):
             checksum = hashlib.sha256((FIX / (name+".csv")).read_bytes()).hexdigest()
@@ -505,6 +510,7 @@ with tempfile.TemporaryFile() as stage:
             inputs = dict(
                 scenario=scenario,
                 monitorDefinition=monitor_definition,
+                periodSnapshot=period_snapshot,
                 monitorProject=str(db.execute("SELECT project_id FROM source WHERE id=%s",(s,)).fetchone()[0]),
                 topicSnapshots=topic_snapshots,
                 account="cabinet-owner",
@@ -627,7 +633,7 @@ with tempfile.TemporaryFile() as stage:
         (3, 3, 0, 0), (6, 6, 0, 0), (12, 6, 5, 1),
     ])
     if scenario == "monitors":
-        expected = initial + [(3,3,0,0),(6,6,0,0)] * 2
+        expected = initial + [(8,8,0,0)] + [(3,3,0,0),(6,6,0,0)] * 2
     if scenario == "topics":
         expected = initial + [(2, 2, 0, 0), (6, 6, 0, 0), (6, 6, 0, 0)]
     assert sorted(

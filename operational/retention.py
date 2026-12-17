@@ -478,6 +478,9 @@ def verify_catalog(conn):
         require(not one(conn, HUMAN_CATALOG_INVALID), "human_catalog_mismatch")
 
 
+    if one(conn, "SELECT to_regclass('public.period_comparison') IS NOT NULL"):
+        require(not one(conn, """SELECT EXISTS(SELECT FROM period_comparison WHERE
+            period_intact(workspace_id,id) IS NOT TRUE)"""), "comparison_catalog_mismatch")
     if one(conn, "SELECT to_regclass('public.monitor') IS NOT NULL"):
         require(not one(conn, """SELECT EXISTS(SELECT FROM monitor_run WHERE
             monitor_intact(workspace_id,decision_id) IS NOT TRUE)"""), "monitor_catalog_mismatch")
@@ -527,6 +530,9 @@ def verify_restore_roles(admin):
         WHERE f.pronamespace='public'::regnamespace AND r.rolname IN ('rs_runtime','rs_worker','rs_upload','rs_retention')
         AND (f.proname='topic_apply_review' OR (f.proname='topic_confirm_writer' AND r.rolname<>'rs_runtime'))
         AND has_function_privilege(r.oid,f.oid,'EXECUTE'))"""), "restore_roles_unverified")
+    if one(admin, "SELECT to_regclass('public.period_comparison') IS NOT NULL"):
+        scoped.append("period_comparison")
+        require(one(admin, "SELECT period_roles_safe()"), "restore_roles_unverified")
     if one(admin, "SELECT to_regclass('public.monitor') IS NOT NULL"):
         scoped = [*scoped, "monitor", "monitor_version", "monitor_archive", "monitor_run", "monitor_receipt", "monitor_reuse"]
         require(one(admin, "SELECT monitor_roles_safe()"), "restore_roles_unverified")
@@ -559,7 +565,7 @@ def verify_restore_roles(admin):
         (scoped, scoped),
     ).fetchone()[0]
     require(allowed, "restore_roles_unverified")
-    if one(admin, "SELECT version_num FROM alembic_version") in {"0007_browser_delivery", "0008_review_evidence", "0009_overview", "0010_signals", "0011_reviewer_context", "0012_candidate_search", "0013_reviewer_context_plan", "0014_aspects", "0015_rerank", "0016_aspect_decisions", "0017_human_review", "0018_typed_relations", "0019_topic_discovery", "0020_topic_lock_order", "0021_saved_monitors"}:
+    if one(admin, "SELECT version_num FROM alembic_version") in {"0007_browser_delivery", "0008_review_evidence", "0009_overview", "0010_signals", "0011_reviewer_context", "0012_candidate_search", "0013_reviewer_context_plan", "0014_aspects", "0015_rerank", "0016_aspect_decisions", "0017_human_review", "0018_typed_relations", "0019_topic_discovery", "0020_topic_lock_order", "0021_saved_monitors", "0022_period_comparison"}:
         require(one(admin, "SELECT browser_role_safe()"), "restore_roles_unverified")
 
 

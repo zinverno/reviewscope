@@ -150,6 +150,45 @@ export async function checkMonitors(
 		.getByRole("link", { name: "Решения и доказательства PR-22" })
 		.waitFor({ state: "detached", timeout: 15000 });
 	await mode("ready");
+	const compare = async (result, dates, complete) => {
+		await page.goto(result);
+		stage("period link");
+		await page.getByRole("link", { name: "Сравнить периоды" }).press("Enter");
+		const id = new URL(result).searchParams.get("monitorRun");
+		for (const i of [1, 2]) {
+			stage("period selection " + i);
+			await page
+				.getByRole("combobox", { name: "Запуск " + i, exact: true })
+				.selectOption(id);
+			await page.getByLabel("Начало " + i).fill(dates[i - 1]);
+			await page.getByLabel("Конец " + i).fill(dates[i]);
+		}
+		stage("period preview");
+		await page
+			.getByRole("button", { name: "Проверить сравнение" })
+			.press("Enter");
+		const state = complete
+			? /п.п. · изменение числа отметок/
+			: /Общая динамика недоступна/;
+		await page.getByText(state).waitFor();
+		stage("period publish");
+		await page
+			.getByRole("button", { name: /Сохранить сравнение/ })
+			.press("Enter");
+		await page.waitForURL((u) => u.searchParams.get("compare") !== "new");
+		stage("saved period");
+		await page.getByText(state).waitFor();
+		return page.url();
+	};
+	stage("limited period and open tab");
+	const dependent = await compare(
+		runB,
+		["2026-09-01", "2026-10-01", "2026-11-01"],
+		false,
+	);
+	const tab = await page.context().newPage();
+	await tab.goto(dependent);
+	await tab.getByText(/Общая динамика недоступна/).waitFor();
 	stage("revoke only A on active v1");
 	await page.goto(runB);
 	const evidence = page.getByRole("link", {
@@ -164,6 +203,12 @@ export async function checkMonitors(
 	await page.getByText(/Объект или файл недоступен/).waitFor();
 	assert.equal(await evidence.count(), 0);
 	assert.equal(await page.getByText(/Пригодных переиспользовано/).count(), 0);
+	await tab.bringToFront();
+	await tab.getByRole("alert").waitFor({ timeout: 15000 });
+	assert.equal(await tab.getByText(/Общая динамика недоступна/).count(), 0);
+	await tab.reload();
+	await tab.getByRole("alert").waitFor();
+	await tab.close();
 	const checkTab = async (tab) => {
 		const delivery = tab.getByLabel("Поставка", { exact: true });
 		await delivery.selectOption(b);
@@ -223,12 +268,64 @@ export async function checkMonitors(
 	await run(b);
 	await page.getByText(/Пригодных переиспользовано 0, рассчитано 6/).waitFor();
 	await mode("ready");
+	stage("restored period and complete publication windows");
+	await page.goto(dependent);
+	await page.getByText(/Общая динамика недоступна/).waitFor();
+	const early = await run(fixture.periodSnapshot);
+	const full = await compare(
+		early,
+		["2025-01-01", "2025-02-01", "2025-03-01"],
+		true,
+	);
+	await page.getByRole("heading", { name: /из 1 .*из 3/ }).waitFor();
+	for (const width of [320, 390, 1366, 1920]) {
+		await page.setViewportSize({ width, height: 800 });
+		assert(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= innerWidth + 2,
+			),
+		);
+		if (media)
+			await page.screenshot({
+				path: join(media, "period-" + engine + "-" + width + ".png"),
+			});
+	}
+	for (const n of [1, 3]) {
+		stage("period evidence " + n);
+		await page
+			.getByRole("link", { name: "Все в окне · " + n, exact: true })
+			.press("Enter");
+		await page.getByRole("article").first().waitFor();
+		assert.equal(await page.getByRole("article").count(), n);
+		stage("period back " + n);
+		await page.goBack();
+		await page.getByText(/п.п. · изменение числа отметок/).waitFor();
+		assert.equal(page.url(), full);
+		stage("period forward " + n);
+		await page.goForward();
+		await page
+			.getByRole("link", { name: "Вернуться к сравнению" })
+			.press("Enter");
+		await page.getByText(/п.п. · изменение числа отметок/).waitFor();
+	}
+	assert(
+		await page.evaluate(() => !localStorage.length && !sessionStorage.length),
+	);
 	stage("older A remains selectable while B is processed");
 	await page.goto(monitor);
 	const delivery = page.getByLabel("Поставка", { exact: true });
 	const check = page.getByRole("button", { name: "Проверить поставку" });
 	await delivery.selectOption(a);
 	assert(await check.isEnabled());
+	const manual = await page
+		.getByLabel("Предыдущий результат")
+		.locator("option")
+		.evaluateAll((opts) => opts.map((x) => x.value));
+	assert.deepEqual(manual, [
+		"auto",
+		"",
+		new URL(early).searchParams.get("monitorRun"),
+	]);
 	await delivery.selectOption(b);
 	assert(await check.isDisabled());
 	await page.goto(runB);
