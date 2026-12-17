@@ -35,8 +35,8 @@ COVER = dict(
 )
 
 
-def command(db, tmp_path, *, operator_login="operator"):
-    w, project, s = scope(db, source_key="synthetic")
+def command(db, tmp_path, *, operator_login="operator", kind="synthetic_demo"):
+    w, project, s = scope(db, source_key="synthetic", kind=kind)
     for place in ("p1", "p2"):
         bind_place(db, w, project, s, place)
     (actor,) = db.execute(

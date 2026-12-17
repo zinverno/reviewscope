@@ -608,6 +608,7 @@ def test_periods_coverage_and_time(db, tmp_path, key):  # noqa: F811
         disjoint = run([ROWS[2] | dict(place="p2")], FULL | dict(filters={"places": ["p2"]}))
         filtered = run([ROWS[1]], FULL | dict(filters={"places": ["p1"], "stars": [1]}))
         edited = run([ROWS[2]], FULL, "edited")
+        submitted = run([ROWS[1] | dict(id="form")], FULL, "submitted")
         _, v2 = monitor(reader, w, p, src, aspect, version, m, v)
         same = run([ROWS[1], ROWS[2]], FULL | dict(mode="period"), revision=v2)
 
@@ -629,6 +630,19 @@ def test_periods_coverage_and_time(db, tmp_path, key):  # noqa: F811
         ]:
             doc = preview(r)
             assert problem in doc["reasons"] and doc["change"] is None
+        for other, basis in ((submitted, "submitted"), (edited, "edited")):
+            assert db.execute(
+                """SELECT v.metadata->>'event_basis', v.event_at IS NOT NULL OR v.event_date IS NOT NULL,
+                          v.published_at, v.published_date
+                   FROM monitor_run r JOIN decision_row d ON d.run_id=r.decision_id
+                   JOIN review_version v ON v.id=d.version_id WHERE r.id=%s""",
+                (other,),
+            ).fetchall() == [(basis, True, None, None)]
+            doc = preview(other, other)
+            assert "empty" in doc["reasons"] and doc["change"] is None
+            for side in ("a", "b"):
+                counts = doc[side]["selected"]
+                assert counts["other"] == 1 and counts["n"] == 0
         assert preview(edited)["b"]["selected"]["other"] == 1
         assert preview(same)["reasons"] == []
         assert "cumulative" in preview(same, same)["reasons"]

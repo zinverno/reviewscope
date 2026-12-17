@@ -62,6 +62,7 @@ async function test(type) {
 			)
 			.digest("base64");
 		browser = await type.launch({
+			headless: !fixture.walkthrough,
 			args: ["--ignore-certificate-errors-spki-list=" + pin],
 		});
 	}
@@ -107,7 +108,7 @@ async function test(type) {
 		await page.getByLabel("Рабочая область").selectOption(fixture.w);
 		await page.getByLabel("Источник", { exact: true }).selectOption(fixture.s);
 		const content = await context.storageState();
-		if (fixture.scenario === "monitors") {
+		if (fixture.scenario === "monitors" || fixture.pilotPair) {
             await checkMonitors(page, origin, fixture, type.name(), media, phase => {
                 stage = type.name() + " monitor " + phase;
             });

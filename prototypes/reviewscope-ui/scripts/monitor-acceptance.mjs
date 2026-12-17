@@ -69,19 +69,16 @@ export async function checkMonitors(
 		);
 	};
 	stage("save monitor");
+	const title = (fixture.pilotPair ? "Выдача · " : "Очередь · ") + engine;
 	await page.getByRole("link", { name: "Сохранённые мониторы" }).press("Enter");
-	await page
-		.getByLabel("Название", { exact: true })
-		.fill("Очередь · " + engine);
+	await page.getByLabel("Название", { exact: true }).fill(title);
 	await page
 		.getByLabel("Сохранённый аспект")
 		.selectOption(definition.aspect_id + "/" + definition.version_id);
 	await page
 		.getByRole("button", { name: "Сохранить монитор", exact: true })
 		.press("Enter");
-	await page
-		.getByRole("heading", { name: "Очередь · " + engine + " · v1" })
-		.waitFor();
+	await page.getByRole("heading", { name: `${title} · v1` }).waitFor();
 	const monitor = page.url();
 	const enqueue = async (snap) => {
 		await page.goto(monitor);
@@ -103,6 +100,47 @@ export async function checkMonitors(
 			.waitFor({ timeout: 20000 });
 		return page.url();
 	};
+	if (fixture.pilotPair) {
+		const first = await run(fixture.pilotPair[0]);
+		const second = await run(fixture.pilotPair[1]);
+		await page
+			.getByText(/Пригодных переиспользовано 2, рассчитано 4/)
+			.waitFor();
+		const save = () =>
+			compare(first, ["2026-09-01", "2026-10-01", "2026-11-01"], true, second);
+		const original = await save();
+		await checkHandover(page, original, stage);
+		const pinned = await save();
+		await page
+			.getByRole("link", { name: /Отдельная ручная редакция/ })
+			.nth(1)
+			.waitFor();
+		if (media)
+			await page.screenshot({
+				path: join(media, `handover-${engine}.png`),
+				fullPage: true,
+			});
+		await page.goto(original);
+		await page.getByRole("heading", { name: /0 из 3 .*0 из 3/ }).waitFor();
+		assert.equal(
+			await page
+				.getByRole("link", { name: /Отдельная ручная редакция/ })
+				.count(),
+			0,
+		);
+		const comparisons = [original, pinned].map((url) =>
+			new URL(url).searchParams.get("compare"),
+		);
+		console.log(JSON.stringify({ engine, comparisons }));
+		if (fixture.walkthrough && engine === "chromium") {
+			await page.goto(monitor);
+			await page.getByRole("heading", { name: `${title} · v1` }).waitFor();
+			await setFixtureMode(fixture.pollControl, "walkthrough");
+			await page.waitForEvent("close", { timeout: 0 });
+			await setFixtureMode(fixture.pollControl, "ready");
+		}
+		return;
+	}
 	const a = await upload("a");
 	stage("cancel queued request");
 	const mode = (value) => setFixtureMode(fixture.pollControl, value);
@@ -150,12 +188,14 @@ export async function checkMonitors(
 		.getByRole("link", { name: "Решения и доказательства PR-22" })
 		.waitFor({ state: "detached", timeout: 15000 });
 	await mode("ready");
-	const compare = async (result, dates, complete) => {
+	async function compare(result, dates, complete, second = result) {
 		await page.goto(result);
 		stage("period link");
 		await page.getByRole("link", { name: "Сравнить периоды" }).press("Enter");
-		const id = new URL(result).searchParams.get("monitorRun");
 		for (const i of [1, 2]) {
+			const id = new URL(i === 1 ? result : second).searchParams.get(
+				"monitorRun",
+			);
 			stage("period selection " + i);
 			await page
 				.getByRole("combobox", { name: "Запуск " + i, exact: true })
@@ -178,8 +218,13 @@ export async function checkMonitors(
 		await page.waitForURL((u) => u.searchParams.get("compare") !== "new");
 		stage("saved period");
 		await page.getByText(state).waitFor();
+		if (!complete)
+			await page
+				.getByText("Полный охват источника не заявлен.")
+				.first()
+				.waitFor();
 		return page.url();
-	};
+	}
 	stage("limited period and open tab");
 	const dependent = await compare(
 		runB,
@@ -355,4 +400,77 @@ export async function checkMonitors(
 		.getByRole("button", { name: "Архивировать монитор" })
 		.press("Enter");
 	await page.getByText(/В архиве\. Последняя/).waitFor();
+}
+
+// Synthetic PR-02 keys A:r1 and B:r4 are positive before seeing any predictions.
+// Keep B's anonymous positive disputed to exercise the unresolved denominator.
+async function checkHandover(page, original, stage) {
+	for (const side of [1, 2]) {
+		stage(`handover missed ${side}`);
+		await page.goto(original);
+		const section = page.getByRole("region", { name: `Окно ${side}` });
+		await section
+			.getByRole("link", { name: "Без отметки жалобы · 3" })
+			.press("Enter");
+		const rows = page.getByRole("article");
+		await rows.nth(2).waitFor();
+		const byDate = async (date) => {
+			const row = rows.filter({ hasText: date });
+			const id = (await row.textContent()).match(/Версия ([a-f0-9-]{36})/)[1];
+			return { id, text: await row.locator("blockquote").textContent() };
+		};
+		const positive = await byDate(side === 1 ? "2026-09-08" : "2026-10-03");
+		const disputed = side === 2 ? await byDate("2026-10-10") : null;
+		await page.getByRole("link", { name: "Вернуться к сравнению" }).click();
+		await section.getByRole("link", { name: /^Запуск / }).click();
+		await page
+			.getByRole("link", { name: "Решения и доказательства PR-22" })
+			.click();
+		await page
+			.getByRole("link", { name: "Ручная проверка", exact: true })
+			.click();
+		const human = page.getByRole("region", { name: "Ручная проверка" });
+		for (const item of [positive, disputed].filter(Boolean)) {
+			stage(item === positive ? "correct exact version" : "leave disputed");
+			await human
+				.getByRole("list", { name: "Версии для проверки" })
+				.getByRole("link", { name: new RegExp(item.id) })
+				.click();
+			const form = human.getByRole("form", { name: "Решение человека" });
+			assert.equal(await form.locator("blockquote").textContent(), item.text);
+			await form
+				.getByLabel("Действие")
+				.selectOption(item === positive ? "correct" : "dispute");
+			if (item === positive) {
+				await form.getByLabel("Исход человека").selectOption("complaint");
+				await form.getByLabel("Начало 1").fill("0");
+				await form
+					.getByLabel("Конец 1")
+					.fill(String(Array.from(item.text).length));
+				assert.equal(
+					await form.getByLabel("Предпросмотр цитаты 1").textContent(),
+					item.text,
+				);
+			}
+			const reason =
+				item === positive
+					? "Тест PR-02 · ожидание после готовности"
+					: "Тест PR-02 · нужен второй проверяющий";
+			await form.getByLabel("Причина проверки").fill(reason);
+			await form.getByRole("button", { name: "Сохранить решение" }).click();
+			await human
+				.getByRole("list", { name: "История решений" })
+				.getByText(reason)
+				.waitFor();
+			await human.getByRole("link", { name: "Очередь проверки" }).click();
+		}
+		stage(`freeze handover review ${side}`);
+		await human.getByRole("link", { name: "Сохранённые редакции" }).click();
+		await human
+			.getByRole("button", { name: "Зафиксировать проверенную редакцию" })
+			.click();
+		await human
+			.getByRole("heading", { name: "По меткам человека жалоб — 1" })
+			.waitFor();
+	}
 }

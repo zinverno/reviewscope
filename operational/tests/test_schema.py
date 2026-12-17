@@ -20,7 +20,7 @@ from reviewscope.storage import DuckDBStore
 DEMO = repo_root() / DEFAULT_DEMO_DB
 
 
-def scope(conn, *, workspace=None, project=None, source=None, source_key=None):
+def scope(conn, *, workspace=None, project=None, source=None, source_key=None, kind="synthetic_demo"):
     if workspace is None:
         workspace = conn.execute("INSERT INTO workspace(name) VALUES ('Synthetic') RETURNING id").fetchone()[0]
     if project is None:
@@ -28,8 +28,8 @@ def scope(conn, *, workspace=None, project=None, source=None, source_key=None):
                                (workspace,)).fetchone()[0]
     source = source or uuid4()
     conn.execute("""INSERT INTO source(workspace_id,project_id,id,source_key,kind,origin_label)
-                    VALUES (%s,%s,%s,%s,'synthetic_demo','fixture')""",
-                 (workspace, project, source, source_key or str(source)))
+                    VALUES (%s,%s,%s,%s,%s,'fixture')""",
+                 (workspace, project, source, source_key or str(source), kind))
     return workspace, project, source
 
 
