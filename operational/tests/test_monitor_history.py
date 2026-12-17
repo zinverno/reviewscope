@@ -344,12 +344,23 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
             "--coverage-passport",
             str(tmp_path / "coverage"),
         ]
-        b = call([*args, *json_input(tmp_path, fixture["B"], FIELDS), "--apply"])["snapshot_id"]
-        db.execute(
-            """INSERT INTO browser_admission(workspace_id,source_id,checksum,evidence_allowed,candidate_allowed,decision_allowed,monitor_allowed)
-                      VALUES(%s,%s,%s,true,true,true,true)""",
-            (w, src, hashlib.sha256((tmp_path / "data").read_bytes()).hexdigest()),
+
+        def deliver(rows):
+            target = call([*args, *json_input(tmp_path, rows, FIELDS), "--apply"])["snapshot_id"]
+            db.execute(
+                """INSERT INTO browser_admission(workspace_id,source_id,checksum,evidence_allowed,candidate_allowed,decision_allowed,monitor_allowed)
+                          VALUES(%s,%s,%s,true,true,true,true)""",
+                (w, src, hashlib.sha256((tmp_path / "data").read_bytes()).hexdigest()),
+            )
+            return target
+
+        (tmp_path / "coverage").write_text(
+            json.dumps(
+                COVER
+                | dict(mode="cumulative", coverage="full", basis="synthetic delivery", filters={})
+            )
         )
+        b = deliver(fixture["B"])
         physical = (
             root
             / str(w)
@@ -391,9 +402,86 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
         }
         assert get(url + "/runs/" + first["run_id"]) == one
         actual = page(reader, (w, src, b, aspect, version), second["decision_run_id"])
+        assert two["coverage_passport"]["coverage"] == "full"
+        assert receipt["removal_evidence"] == "SOURCE_REMOVAL_EVIDENCE_UNAVAILABLE"
+        history = get(url + "/history")
+        assert history["total"] == 2
+        before = get(url)
+        assert before["state"] == "NO_NEW_DELIVERY" and before["version_id"] == v
+        assert before["last_success_at"] == history["rows"][0]["finished_at"]
+        assert before["last_attempt"]["run_id"] == second["run_id"]
+        workspace = f"{ROOT}/workspaces/{w}"
+        binding = dict(aspect_id=aspect, version_id=version)
+
+        def evidence(run):
+            return f"{workspace}/snapshots/{run['snapshot_id']}/decisions"
+
+        def grant_a(allowed):
+            change = db.execute(
+                """UPDATE browser_admission SET monitor_allowed=%s
+                   WHERE (workspace_id,source_id,checksum)=(%s,%s,%s)""",
+                (allowed, w, src, one["file_sha256"]),
+            )
+            assert change.rowcount == 1
+
+        for run in (one, two):
+            assert get(evidence(run), **binding)["runs"][0]["id"] == run["decision_run_id"]
+            assert get(evidence(run) + "/" + run["decision_run_id"])["rows"]
+        grant_a(False)
+        hidden = get(url)
+        targets = get(url + "/snapshots")
+        assert targets["total"] == 1 and targets["rows"][0]["id"] == b
+        assert targets["rows"][0]["previous_run_id"] is None
+        assert hidden["latest_snapshot_id"] == b and not hidden["archived"]
+        assert (
+            hidden["version_id"] == v
+            and hidden["last_attempt"] is hidden["last_success_at"] is None
+        )
+        assert get(url + "/history") == {"rows": [], "offset": 0, "total": 0}
+        reads = []
+        for run in (one, two):
+            detail = url + "/runs/" + run["run_id"]
+            assert get(evidence(run), **binding)["runs"] == []
+            for path in (detail, detail + "/delta", evidence(run) + "/" + run["decision_run_id"]):
+                reads.append(web.get(path, params=src_args).status_code)
+            reads.append(web.get(f"{workspace}/runs/{run['decision_run_id']}/status").status_code)
+
+        def jobs():
+            return db.execute(
+                "SELECT count(*) FROM analysis_run WHERE workspace_id=%s", (w,)
+            ).fetchone()[0]
+
+        count = jobs()
+        request = dict(
+            **src_args,
+            version_id=v,
+            snapshot_id=b,
+            parent_run_id=None,
+            idempotency_key=str(uuid4()),
+        )
+        refused = post(url + "/runs", request, 409)
+        print(
+            "monitor revocation",
+            hidden["state"],
+            targets["rows"][0].get("action"),
+            "reads",
+            reads,
+            "HTTP 409",
+            refused,
+            "new jobs",
+            jobs() - count,
+            flush=True,
+        )
+        assert reads == [404] * 8 and jobs() == count
+        assert hidden["state"] == "DELIVERY_UNAVAILABLE"
+        assert targets["rows"][0]["action"] == "UNAVAILABLE"
+        assert refused == {"error": "job_conflict"}
+        post(url + "/runs", request | {"parent_run_id": first["run_id"]}, 404)
         _, full = decision(conn, reader, (w, src, b, aspect, version))
         for field in ("rows", "summary", "rows_sha256", "runtime"):
             assert actual[field] == full[field]
+        grant_a(True)
+        assert get(url) == before and get(url + "/history") == history
         assert get(url + "/runs/" + second["run_id"] + "/delta")["total"] == 7
         print(
             json.dumps(
@@ -411,12 +499,36 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
         )
         assert get(url + "/history")["total"] == 2
         assert get(url + "/history", offset=2)["rows"] == []
+        grant_a(False)
         updated = post(url + "/versions", new | {"expected_version_id": v}, 201)
         assert get(url)["state"] == "NEW_DELIVERY_AVAILABLE"
-        _, fresh = start(b, mon_version=updated["version_id"])
+        independent, fresh = start(b, mon_version=updated["version_id"])
+        assert fresh["parent_run_id"] is fresh["receipt"]["parent_run_id"] is None
+        assert fresh["receipt"]["reused_blank"] == 0
+        standalone = page(reader, (w, src, b, aspect, version), independent["decision_run_id"])
+        for field in ("rows", "summary", "rows_sha256", "runtime"):
+            assert standalone[field] == full[field]
         assert (
             fresh["receipt"]["computed_eligible"] == 4 and fresh["receipt"]["reused_eligible"] == 0
         )
+        assert get(url + "/history")["total"] == 1
+        grant_a(True)
+        assert get(url + "/history", version_id=v) == history
+        assert get(url + "/history")["total"] == 3
+        assert get(url + "/runs/" + second["run_id"]) == two
+        assert get(url + "/runs/" + first["run_id"]) == one
+        latest = get(url)
+        choices = {row["id"]: row["action"] for row in get(url + "/snapshots")["rows"]}
+        assert choices == {a: "AVAILABLE", b: "PROCESSED"}
+        late, _ = start(a, mon_version=updated["version_id"])
+        assert get(url)["last_attempt"]["run_id"] == late["run_id"]
+        assert get(url)["last_success_at"] == latest["last_success_at"]
+        assert get(url)["state"] == "NO_NEW_DELIVERY"
+        c = deliver([row for row in fixture["B"][:5] if row.get("id") in fixture["stable_C"]])
+        assert get(url)["state"] == "NEW_DELIVERY_AVAILABLE"
+        newest = get(url + "/snapshots")["rows"][0]
+        assert newest["id"] == c and newest["action"] == "AVAILABLE"
+        assert newest["previous_run_id"] == independent["run_id"]
         post(url + "/versions", new | {"expected_version_id": v}, 409)
         from operational.tests.test_aspects import create
 

@@ -150,6 +150,81 @@ export async function checkMonitors(
 		.getByRole("link", { name: "Решения и доказательства PR-22" })
 		.waitFor({ state: "detached", timeout: 15000 });
 	await mode("ready");
+	stage("revoke only A on active v1");
+	await page.goto(runB);
+	const evidence = page.getByRole("link", {
+		name: "Решения и доказательства PR-22",
+	});
+	await evidence.waitFor();
+	const open = await page.context().newPage();
+	await open.goto(monitor);
+	await open.getByText(/Новой поставки нет/).waitFor();
+	await mode("monitor_a_denied");
+	await page.bringToFront();
+	await page.getByText(/Объект или файл недоступен/).waitFor();
+	assert.equal(await evidence.count(), 0);
+	assert.equal(await page.getByText(/Пригодных переиспользовано/).count(), 0);
+	const checkTab = async (tab) => {
+		const delivery = tab.getByLabel("Поставка", { exact: true });
+		await delivery.selectOption(b);
+		await tab.getByLabel("Предыдущий результат").selectOption("");
+		assert.equal(
+			await tab.getByRole("link", { name: /^Завершён ·/ }).count(),
+			0,
+		);
+		return {
+			newDelivery: await tab.getByText(/Доступна новая поставка/).isVisible(),
+			enabled: await tab
+				.getByRole("button", { name: "Проверить поставку" })
+				.isEnabled(),
+			guidance: await tab.getByText(/Для независимого расчёта/).isVisible(),
+		};
+	};
+	stage("focused and fresh v1 without A");
+	await open.bringToFront();
+	await open
+		.getByRole("link", { name: /^Завершён ·/ })
+		.first()
+		.waitFor({ state: "detached" });
+	const focused = await checkTab(open);
+	await open.close();
+	await page.goto(monitor);
+	const fresh = await checkTab(page);
+	const params = new URL(runB).searchParams;
+	const status = await page.evaluate(
+		async ({ path, body }) => {
+			const response = await fetch(path, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "X-RS-CSRF": "1" },
+				body: JSON.stringify({ ...body, idempotency_key: crypto.randomUUID() }),
+			});
+			return response.status;
+		},
+		{
+			path:
+				aspects.replace(/aspects$/, "monitors/") +
+				params.get("monitor") +
+				"/runs",
+			body: {
+				source_id: fixture.s,
+				version_id: params.get("monitorVersion"),
+				snapshot_id: b,
+				parent_run_id: null,
+			},
+		},
+	);
+	console.log(JSON.stringify({ engine, focused, fresh, status }));
+	await mode("monitor_independent");
+	stage("explicit revision and independent B");
+	await page.getByRole("button", { name: "Сохранить редакцию" }).press("Enter");
+	await page
+		.getByRole("heading", { name: "Очередь · " + engine + " · v2" })
+		.waitFor();
+	await run(b);
+	await page.getByText(/Пригодных переиспользовано 0, рассчитано 6/).waitFor();
+	await mode("ready");
+	await page.goto(runB);
+	await page.getByText(/Пригодных переиспользовано 2, рассчитано 4/).waitFor();
 	stage("new version and archive");
 	await page.goto(monitor);
 	const custom = await saveAspect({
@@ -162,7 +237,7 @@ export async function checkMonitors(
 		.selectOption(custom.aspect_id + "/" + custom.version_id);
 	await page.getByRole("button", { name: "Сохранить редакцию" }).press("Enter");
 	await page
-		.getByRole("heading", { name: "Очередь · " + engine + " · v2" })
+		.getByRole("heading", { name: "Очередь · " + engine + " · v3" })
 		.waitFor();
 	await page
 		.getByText(/Определение не поддерживается/)

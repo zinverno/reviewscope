@@ -365,6 +365,7 @@ def test_cabinet_native(db, tmp_path, monkeypatch, key, scenario):  # noqa: F811
     ca, ca_key = tmp_path / "ca.pem", tmp_path / "ca.key"
     csr, extensions = tmp_path / "leaf.csr", tmp_path / "leaf.ext"
     extensions.write_text(
+        "authorityKeyIdentifier=keyid:always\n"
         "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n"
     )
     for args in (
@@ -378,6 +379,7 @@ def test_cabinet_native(db, tmp_path, monkeypatch, key, scenario):  # noqa: F811
             "1",
             "-subj",
             "/CN=Disposable cabinet CA",
+            "-addext", "subjectKeyIdentifier=hash",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
             "-keyout",
@@ -546,7 +548,17 @@ with tempfile.TemporaryFile() as stage:
                 while native.poll() is None:
                     mode = control.read_text()
                     if mode != previous:
-                        assert mode in {"pause", "ready", "revoked", "ledger", "human_revoked", "monitor_denied"}
+                        assert mode in {"pause", "ready", "revoked", "ledger", "human_revoked", "monitor_denied", "monitor_a_denied", "monitor_independent"}
+                        if scenario == "monitors" and mode == "monitor_a_denied":
+                            change = db.execute(
+                                """UPDATE browser_admission SET monitor_allowed=false
+                                   WHERE (workspace_id,source_id,checksum)=(%s,%s,%s) AND monitor_allowed""",
+                                (w, s, hashlib.sha256((FIX / "a.csv").read_bytes()).hexdigest()),
+                            )
+                            assert change.rowcount == 1
+                            jobs = db.execute("SELECT count(*) FROM analysis_run").fetchone()
+                        if scenario == "monitors" and mode == "monitor_independent":
+                            assert db.execute("SELECT count(*) FROM analysis_run").fetchone() == jobs
                         if scenario == "monitors" and mode in ("monitor_denied","ready"):
                             db.execute("UPDATE browser_admission SET monitor_allowed=%s WHERE workspace_id=%s AND decision_allowed",
                                        (mode != "monitor_denied", w))
@@ -568,7 +580,7 @@ with tempfile.TemporaryFile() as stage:
                         )
                         control.with_suffix(".ack").write_text(mode)
                         previous = mode
-                    if mode != "ready":
+                    if mode not in ("ready", "monitor_independent"):
                         time.sleep(0.05)
                         continue
                     # Let the browser close its tab and cancel its first queued attempt before the worker starts.
@@ -595,6 +607,14 @@ with tempfile.TemporaryFile() as stage:
                     ).fetchall()
                     pytest.fail(f"{native.stderr.read()} decision states {diagnostics}")
                 assert native.returncode == 0, native.stderr.read()
+                if scenario == "monitors":
+                    results = [json.loads(line) for line in native.stdout]
+                    print("monitor TLS revocation", results, flush=True)
+                    expected_tab = {"newDelivery": False, "enabled": False, "guidance": True}
+                    assert results == [
+                        dict(engine=engine, focused=expected_tab, fresh=expected_tab, status=409)
+                        for engine in ("chromium", "firefox")
+                    ]
             finally:
                 if native.poll() is None:
                     native.kill()
