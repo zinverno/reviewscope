@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -415,7 +416,9 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
         assert history["total"] == 2
         before = get(url)
         assert before["state"] == "NO_NEW_DELIVERY" and before["version_id"] == v
-        assert before["last_success_at"] == history["rows"][0]["finished_at"]
+        assert datetime.fromisoformat(before["last_success_at"]) == datetime.fromisoformat(
+            history["rows"][0]["finished_at"]
+        )
         assert before["last_attempt"]["run_id"] == second["run_id"]
         workspace = f"{ROOT}/workspaces/{w}"
         binding = dict(aspect_id=aspect, version_id=version)

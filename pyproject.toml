@@ -33,7 +33,8 @@ operational = ["alembic>=1.13,<2", "sqlalchemy>=2,<3", "psycopg[binary]>=3.2,<4"
 access = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "psycopg[binary]>=3.2,<4", "sqlalchemy>=2,<3", "argon2-cffi>=23,<26"]
 dev = [
     "httpx>=0.28,<1",
-    "ruff>=0.6",
+    # PR-26 CI baseline. Review F402 in the frozen PR-22 worker before upgrading.
+    "ruff==0.17.6",
     "pytest>=8.0",
 ]
 
