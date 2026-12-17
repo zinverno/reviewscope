@@ -25,7 +25,6 @@ type Overview = {
 	payload: Spec;
 	last_success_at: string | null;
 	last_attempt: { at: string; status: string; reason: string | null } | null;
-	latest_snapshot_id: string | null;
 };
 type History = {
 	run_id: string;
@@ -57,6 +56,7 @@ type Run = History & {
 	};
 };
 type Snapshot = {
+	action: string;
 	previous_run_id: string | null;
 	id: string;
 	registered_at: string;
@@ -92,6 +92,10 @@ const states: Record<string, string> = {
 	NO_SNAPSHOT: "Нет допущенной поставки",
 	NEW_DELIVERY_AVAILABLE: "Доступна новая поставка",
 	NO_NEW_DELIVERY: "Новой поставки нет",
+	DELIVERY_UNAVAILABLE:
+		"Проверка последней поставки недоступна в этой редакции",
+	IN_PROGRESS: "Проверка уже запущена",
+	PROFILE_UNAVAILABLE: "Профиль расчёта недоступен",
 	NO_VERSION_CHANGES: "Состав версий не изменился",
 	ARCHIVED: "В архиве",
 	UNSUPPORTED_DEFINITION: "Определение не поддерживается",
@@ -128,6 +132,7 @@ export function Monitors({
 		url = base + (id ? "/" + id : "");
 	const [data, setData] = useState<Data>(),
 		[error, setError] = useState(""),
+		[writeError, setWriteError] = useState(""),
 		[revision, refresh] = useState(0),
 		[busy, setBusy] = useState(false);
 	const [target, setTarget] = useState(""),
@@ -277,7 +282,9 @@ export function Monitors({
 	const detail = data?.current,
 		run = data?.run;
 	const snapshots = data?.snapshots?.rows;
-	const selection = snapshots?.find((x) => x.id === target) || snapshots?.[0];
+	const selection = target
+		? snapshots?.find((x) => x.id === target)
+		: snapshots?.[0];
 	const snapshot = selection?.id || "";
 	const previous = selection?.previous_run_id;
 	const predecessor = parent === "auto" ? previous || null : parent || null;
@@ -292,7 +299,7 @@ export function Monitors({
 	) => {
 		if (busy) return;
 		setBusy(true);
-		setError("");
+		setWriteError("");
 		try {
 			const x = await api<{
 				monitor_id: string;
@@ -308,7 +315,11 @@ export function Monitors({
 				refresh((n) => n + 1);
 			}
 		} catch (e) {
-			if (alive.current) setError((e as Error).message);
+			if (alive.current) {
+				setData(undefined);
+				setWriteError((e as Error).message);
+				refresh((n) => n + 1);
+			}
 		} finally {
 			if (alive.current) setBusy(false);
 		}
@@ -327,19 +338,23 @@ export function Monitors({
 				)}
 			</nav>
 		);
-	const allowed =
-		detail &&
-		!detail.archived &&
-		![
-			"UNSUPPORTED_DEFINITION",
-			"SUPERSEDED_VERSION",
-			"ASPECT_ARCHIVED",
-		].includes(detail.state);
+	const predecessors = previous
+		? data?.history?.rows.filter(
+				(x) =>
+					x.status === "succeeded" &&
+					x.version_id === detail?.version_id &&
+					x.snapshot_id !== snapshot,
+			)
+		: [];
+	const lostParent =
+		parent !== "auto" &&
+		parent !== "" &&
+		!predecessors?.some((x) => x.run_id === parent);
 	return (
 		<section style={{ overflowWrap: "anywhere" }}>
 			<h2>Сохранённые мониторы</h2>
 			<p>Ручной запуск. Расписание пока недоступно.</p>
-			{error && <p role="alert">{error}</p>}
+			{(error || writeError) && <p role="alert">{error || writeError}</p>}
 			{data?.catalog && (
 				<>
 					<ul>
@@ -371,7 +386,8 @@ export function Monitors({
 					</h3>
 					<p>
 						{states[detail.state] || detail.state}. Последняя успешная проверка
-						этой редакции — {detail.last_success_at || "ещё не было"}.
+						этой редакции — {detail.last_success_at || "нет доступных сведений"}
+						.
 					</p>
 					<p>
 						Все принятые позиции выбранной поставки · {detail.payload.profile} ·{" "}
@@ -425,6 +441,9 @@ export function Monitors({
 								setParent("auto");
 							}}
 						>
+							{!selection && (
+								<option value="">Выберите доступную поставку</option>
+							)}
 							{data.snapshots?.rows.map((x) => (
 								<option value={x.id} key={x.id}>
 									{x.registered_at} · {x.accepted_count} принятых ·{" "}
@@ -436,36 +455,41 @@ export function Monitors({
 					{nav("deliveryPage", data.snapshots)}
 					<label>
 						Предыдущий результат{" "}
-						<select value={parent} onChange={(e) => setParent(e.target.value)}>
+						<select
+							value={lostParent ? "unavailable" : parent}
+							onChange={(e) => setParent(e.target.value)}
+						>
 							<option value="auto">
 								{previous
 									? `Предыдущий успешный · ${previous}`
 									: "Первый полный проход"}
 							</option>
 							<option value="">Полный проход без предшественника</option>
-							{data.history?.rows
-								.filter(
-									(x) =>
-										x.status === "succeeded" &&
-										x.version_id === detail.version_id &&
-										x.snapshot_id !== snapshot,
-								)
-								.map((x) => (
-									<option key={x.run_id} value={x.run_id}>
-										{x.run_id}
-									</option>
-								))}
+							{lostParent && (
+								<option value="unavailable" disabled>
+									Выберите доступный результат
+								</option>
+							)}
+							{predecessors?.map((x) => (
+								<option key={x.run_id} value={x.run_id}>
+									{x.run_id}
+								</option>
+							))}
 						</select>
 					</label>
+					{selection?.action === "UNAVAILABLE" && (
+						<p role="status">
+							Эту поставку нельзя проверить в текущей редакции. Для независимого
+							расчёта сохраните новую редакцию ниже и запустите полный проход
+							без предшественника.
+						</p>
+					)}
+					{selection?.action === "PROCESSED" && (
+						<p>Эта поставка уже проверена в данной редакции.</p>
+					)}
 					<button
 						type="button"
-						disabled={
-							!allowed ||
-							!snapshot ||
-							busy ||
-							(detail.state === "NO_NEW_DELIVERY" &&
-								snapshot === detail.latest_snapshot_id)
-						}
+						disabled={selection?.action !== "AVAILABLE" || lostParent || busy}
 						onClick={() => {
 							const selection = [
 								id,

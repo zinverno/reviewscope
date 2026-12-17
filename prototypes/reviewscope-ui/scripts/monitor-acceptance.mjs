@@ -223,6 +223,14 @@ export async function checkMonitors(
 	await run(b);
 	await page.getByText(/Пригодных переиспользовано 0, рассчитано 6/).waitFor();
 	await mode("ready");
+	stage("older A remains selectable while B is processed");
+	await page.goto(monitor);
+	const delivery = page.getByLabel("Поставка", { exact: true });
+	const check = page.getByRole("button", { name: "Проверить поставку" });
+	await delivery.selectOption(a);
+	assert(await check.isEnabled());
+	await delivery.selectOption(b);
+	assert(await check.isDisabled());
 	await page.goto(runB);
 	await page.getByText(/Пригодных переиспользовано 2, рассчитано 4/).waitFor();
 	stage("new version and archive");

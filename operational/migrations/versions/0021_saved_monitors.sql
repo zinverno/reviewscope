@@ -183,10 +183,32 @@ END $$;
 REVOKE ALL ON FUNCTION enqueue_decision(uuid,uuid,uuid,uuid,uuid,uuid,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION enqueue_decision(uuid,uuid,uuid,uuid,uuid,uuid,text) TO rs_runtime;
 
+-- Only called for an authorized version and an admitted target. Hidden work
+-- still precludes a second success, but supplies no result metadata.
+CREATE FUNCTION monitor_action(mv monitor_version,s uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT CASE
+  WHEN EXISTS(SELECT FROM monitor_archive WHERE monitor_id=mv.monitor_id) THEN 'ARCHIVED'
+  WHEN mv.version_no<>(SELECT max(version_no) FROM monitor_version WHERE monitor_id=mv.monitor_id) THEN 'SUPERSEDED_VERSION'
+  WHEN EXISTS(SELECT FROM aspect WHERE aspect_id=mv.aspect_id AND archived_at IS NOT NULL) THEN 'ASPECT_ARCHIVED'
+  WHEN NOT (mv.payload->>'supported')::bool THEN 'UNSUPPORTED_DEFINITION'
+  WHEN (mv.payload->>'profile_sha256',mv.payload->>'profile',mv.payload->>'threshold_set',mv.payload->>'aggregation')
+       IS DISTINCT FROM (decision_profile_sha(),'aspect-linear-lexical-v1','calibrated-v1','aggregate-1') THEN 'PROFILE_UNAVAILABLE'
+  WHEN s IS NULL THEN 'NO_SNAPSHOT'
+  ELSE coalesce((
+   SELECT CASE WHEN NOT monitor_job_allowed(rr.workspace_id,rr.decision_id) THEN 'UNAVAILABLE'
+               WHEN j.status='succeeded' THEN 'PROCESSED' ELSE 'IN_PROGRESS' END
+   FROM monitor_run rr JOIN analysis_run j ON (j.workspace_id,j.id)=(rr.workspace_id,rr.decision_id)
+   WHERE rr.version_id=mv.version_id AND (j.status IN ('queued','running') OR rr.snapshot_id=s AND j.status='succeeded')
+   ORDER BY (j.status='succeeded') DESC LIMIT 1
+  ),'AVAILABLE')
+ END
+$$;
+
 CREATE FUNCTION monitor_start(w uuid,p uuid,src uuid,m uuid,v uuid,s uuid,parent_id uuid,k uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE perm int:=job_writer(w); mv monitor_version; old monitor_run; replay monitor_run; sn snapshot;
- b import_batch; pa artifact; pb decision_binding; job record; new_id uuid; ok boolean;
+ b import_batch; pa artifact; pb decision_binding; job record; new_id uuid; ok boolean; action text;
 BEGIN
  IF perm<>200 OR NOT monitor_scope(w,p,src) OR NOT monitor_admitted(w,src,s) OR NOT decision_scope(w,src,s)
  THEN RETURN jsonb_build_object('code',404); END IF;
@@ -219,15 +241,10 @@ BEGIN
    IF ok IS NOT TRUE THEN RETURN jsonb_build_object('code',409); END IF;
    RETURN jsonb_build_object('code',200,'run_id',replay.id,'decision_run_id',replay.decision_id);
  END IF;
- IF EXISTS(SELECT FROM monitor_archive WHERE monitor_id=m) OR mv.version_no<>(SELECT max(version_no) FROM monitor_version WHERE monitor_id=m)
- OR EXISTS(SELECT FROM aspect WHERE aspect_id=mv.aspect_id AND archived_at IS NOT NULL) THEN RETURN jsonb_build_object('code',409); END IF;
- IF NOT (mv.payload->>'supported')::bool THEN RETURN jsonb_build_object('code',422,'reason','UNSUPPORTED_DEFINITION'); END IF;
- IF (mv.payload->>'profile_sha256',mv.payload->>'profile',mv.payload->>'threshold_set',mv.payload->>'aggregation')
- IS DISTINCT FROM (decision_profile_sha(),'aspect-linear-lexical-v1','calibrated-v1','aggregate-1')
- THEN RETURN jsonb_build_object('code',422,'reason','PROFILE_UNAVAILABLE'); END IF;
- IF EXISTS(SELECT FROM monitor_run rr JOIN analysis_run j ON (j.workspace_id,j.id)=(w,rr.decision_id)
- WHERE rr.version_id=v AND (j.status IN ('queued','running') OR rr.snapshot_id=s AND j.status='succeeded'))
- THEN RETURN jsonb_build_object('code',409,'reason','ALREADY_REQUESTED'); END IF;
+ action:=monitor_action(mv,s);
+ IF action IN ('UNSUPPORTED_DEFINITION','PROFILE_UNAVAILABLE') THEN RETURN jsonb_build_object('code',422,'reason',action); END IF;
+ IF action IN ('IN_PROGRESS','PROCESSED') THEN RETURN jsonb_build_object('code',409,'reason','ALREADY_REQUESTED'); END IF;
+ IF action IS DISTINCT FROM 'AVAILABLE' THEN RETURN jsonb_build_object('code',409); END IF;
  SELECT * INTO job FROM pre_monitor_enqueue_decision(w,src,s,mv.aspect_id,mv.aspect_version_id,k,mv.payload->>'profile');
  IF job.code<>202 THEN RETURN jsonb_build_object('code',job.code); END IF;
  INSERT INTO monitor_run(workspace_id,project_id,source_id,monitor_id,version_id,decision_id,aspect_version_id,snapshot_id,parent,
@@ -417,7 +434,7 @@ GRANT EXECUTE ON FUNCTION job_input(uuid,uuid,uuid) TO rs_worker;
 
 CREATE FUNCTION monitor_page(w uuid,p uuid,src uuid,m uuid,v uuid,section text,skip int,r uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
-DECLARE items jsonb; total int; mv monitor_version; mr monitor_run; pre monitor_run; choice uuid; latest uuid;
+DECLARE items jsonb; total int; mv monitor_version; mr monitor_run; pre monitor_run; latest uuid;
  last_ok timestamptz; archived boolean; doc jsonb; result jsonb; state text;
 BEGIN
  IF skip IS NULL OR skip<0 OR NOT monitor_scope(w,p,src) THEN RETURN NULL; END IF;
@@ -449,19 +466,19 @@ BEGIN
     JOIN analysis_run j ON (j.workspace_id,j.id)=(w,rr.decision_id) JOIN matches prior ON prior.id=rr.snapshot_id
     WHERE section='snapshots' AND rr.version_id=mv.version_id AND j.status='succeeded' AND monitor_job_allowed(w,rr.decision_id)
   ) SELECT (SELECT count(*) FROM matches),(SELECT id FROM matches ORDER BY registered_at DESC,delivery_id DESC LIMIT 1),
-  coalesce(jsonb_agg(to_jsonb(pg)||jsonb_build_object('previous_run_id',(
+  coalesce(jsonb_agg(to_jsonb(pg)||jsonb_build_object('action',monitor_action(mv,pg.id),'previous_run_id',(
     SELECT previous.id FROM successes previous WHERE (previous.registered_at,previous.delivery_id)<(pg.registered_at,pg.delivery_id)
     ORDER BY previous.registered_at DESC,previous.delivery_id DESC LIMIT 1
   )) ORDER BY pg.registered_at DESC,pg.delivery_id DESC),'[]') INTO total,latest,items
-  FROM (SELECT * FROM matches ORDER BY registered_at DESC,delivery_id DESC OFFSET skip LIMIT 25) pg;
+  FROM (SELECT * FROM matches WHERE section='snapshots' ORDER BY registered_at DESC,delivery_id DESC OFFSET skip LIMIT 25) pg;
   IF section='overview' THEN
-    SELECT rr.snapshot_id,j.finished_at INTO choice,last_ok FROM monitor_run rr JOIN analysis_run j ON (j.workspace_id,j.id)=(w,rr.decision_id)
+    SELECT j.finished_at INTO last_ok FROM monitor_run rr JOIN analysis_run j ON (j.workspace_id,j.id)=(w,rr.decision_id)
     JOIN snapshot x ON (x.workspace_id,x.id)=(w,rr.snapshot_id) JOIN import_batch b ON (b.workspace_id,b.source_id,b.id)=(w,src,x.batch_id)
     WHERE rr.version_id=mv.version_id AND j.status='succeeded' AND monitor_job_allowed(w,rr.decision_id)
     ORDER BY b.registered_at DESC,b.id DESC,rr.created_at DESC LIMIT 1;
-    state:=CASE WHEN archived THEN 'ARCHIVED' WHEN mv.version_no<>(SELECT max(version_no) FROM monitor_version WHERE monitor_id=m) THEN 'SUPERSEDED_VERSION'
-     WHEN EXISTS(SELECT FROM aspect WHERE aspect_id=mv.aspect_id AND archived_at IS NOT NULL) THEN 'ASPECT_ARCHIVED' WHEN NOT (mv.payload->>'supported')::bool THEN 'UNSUPPORTED_DEFINITION'
-     WHEN latest IS NULL THEN 'NO_SNAPSHOT' WHEN latest=choice THEN 'NO_NEW_DELIVERY' ELSE 'NEW_DELIVERY_AVAILABLE' END;
+    state:=monitor_action(mv,latest);
+    state:=CASE state WHEN 'AVAILABLE' THEN 'NEW_DELIVERY_AVAILABLE' WHEN 'PROCESSED' THEN 'NO_NEW_DELIVERY'
+           WHEN 'UNAVAILABLE' THEN 'DELIVERY_UNAVAILABLE' ELSE state END;
     RETURN jsonb_build_object('monitor_id',m,'version_id',mv.version_id,'version_no',mv.version_no,'payload',mv.payload,
      'digest',mv.digest,'created_by',mv.created_by,'created_at',mv.created_at,'archived',archived,'state',state,
      'latest_snapshot_id',latest,'last_success_at',last_ok,

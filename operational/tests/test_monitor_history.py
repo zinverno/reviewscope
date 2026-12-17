@@ -305,6 +305,11 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
                 422,
             )
             assert refusal["error"] == "PROFILE_UNAVAILABLE"
+            assert (
+                get(url)["state"]
+                == get(url + "/snapshots")["rows"][0]["action"]
+                == "PROFILE_UNAVAILABLE"
+            )
         finally:
             db.execute(original)
         v = saved["version_id"]
@@ -318,6 +323,8 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
                 parent_run_id=parent,
             )
             accepted = post(url + "/runs", body, 202)
+            actions = {row["id"]: row["action"] for row in get(url + "/snapshots")["rows"]}
+            assert actions[s] == "IN_PROGRESS" and "AVAILABLE" not in actions.values()
             assert post(url + "/runs", body, 200)["run_id"] == accepted["run_id"]
             assert enqueue(reader, (w, src, s, aspect, version), body["idempotency_key"]) == (
                 409,
@@ -514,6 +521,10 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
         assert get(url + "/history")["total"] == 1
         grant_a(True)
         assert get(url + "/history", version_id=v) == history
+        assert all(
+            row["action"] == "SUPERSEDED_VERSION"
+            for row in get(url + "/snapshots", version_id=v)["rows"]
+        )
         assert get(url + "/history")["total"] == 3
         assert get(url + "/runs/" + second["run_id"]) == two
         assert get(url + "/runs/" + first["run_id"]) == one
@@ -529,6 +540,25 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
         newest = get(url + "/snapshots")["rows"][0]
         assert newest["id"] == c and newest["action"] == "AVAILABLE"
         assert newest["previous_run_id"] == independent["run_id"]
+
+        # Choose A explicitly for C, then close that grandparent only. B remains independent.
+        third, _ = start(c, late["run_id"], updated["version_id"])
+        d = deliver([{"id": "R1", "text": "Очередь к кассе."}])
+        fourth, _ = start(d, third["run_id"], updated["version_id"])
+        grant_a(False)
+        assert get(url)["state"] == "DELIVERY_UNAVAILABLE"
+        assert get(url)["last_attempt"]["run_id"] == independent["run_id"]
+        assert get(url)["last_success_at"] == latest["last_success_at"]
+        assert get(url + "/history")["total"] == 1
+        assert web.get(url + "/runs/" + fourth["run_id"], params=src_args).status_code == 404
+        visible = get(url + "/snapshots")["rows"]
+        assert [(row["id"], row["action"]) for row in visible] == [
+            (d, "UNAVAILABLE"),
+            (c, "UNAVAILABLE"),
+            (b, "PROCESSED"),
+        ]
+        assert visible[0]["previous_run_id"] == independent["run_id"]
+        grant_a(True)
         post(url + "/versions", new | {"expected_version_id": v}, 409)
         from operational.tests.test_aspects import create
 
@@ -559,10 +589,8 @@ def test_saved_monitor_manual_cycle(db, tmp_path, key, monkeypatch):  # noqa: F8
         )
         post(url + "/archive", src_args | {"expected_version_id": updated["version_id"]}, 200)
         assert get(url)["state"] == "ARCHIVED"
-        db.execute(
-            "UPDATE browser_admission SET monitor_allowed=false WHERE checksum=%s",
-            (one["file_sha256"],),
-        )
+        assert all(row["action"] == "ARCHIVED" for row in get(url + "/snapshots")["rows"])
+        grant_a(False)
         assert web.get(url + "/runs/" + second["run_id"], params=src_args).status_code == 404
         assert page(reader, (w, src, b, aspect, version), second["decision_run_id"]) is None
         assert get(url + "/history")["total"] == 1
