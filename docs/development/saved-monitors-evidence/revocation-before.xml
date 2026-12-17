@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites name="pytest tests">
+  <testsuite name="pytest" errors="0" failures="2" skipped="0" tests="2" time="113.238" timestamp="2026-12-17T04:22:31.742452+03:00">
+    <testcase classname="operational.tests.test_browser_delivery" name="test_cabinet_native[monitors]" time="95.137">
+      <failure message="AssertionError: assert [{'engine': '...status': 409}] == [{'engine': '...status': 409}]&#10;  &#10;  At index 0 diff: {'engine': 'chromium', 'focused': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'fresh': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'status': 409} != {'engine': 'chromium', 'focused': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'fresh': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'status': 409}&#10;  Use -v to get more diff">operational/tests/test_browser_delivery.py:614: in test_cabinet_native
+    assert results == [
+E   AssertionError: assert [{'engine': '...status': 409}] == [{'engine': '...status': 409}]
+E
+E     At index 0 diff: {'engine': 'chromium', 'focused': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'fresh': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'status': 409} != {'engine': 'chromium', 'focused': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'fresh': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'status': 409}
+E     Use -v to get more diff</failure>
+      <system-out>monitor TLS revocation [{'engine': 'chromium', 'focused': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'fresh': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'status': 409}, {'engine': 'firefox', 'focused': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'fresh': {'newDelivery': True, 'enabled': True, 'guidance': False}, 'status': 409}]</system-out>
+    </testcase>
+    <testcase classname="operational.tests.test_monitor_history" name="test_saved_monitor_manual_cycle" time="13.146">
+      <failure message="AssertionError: assert 'NEW_DELIVERY_AVAILABLE' == 'DELIVERY_UNAVAILABLE'&#10;  &#10;  - DELIVERY_UNAVAILABLE&#10;  ?          --&#10;  + NEW_DELIVERY_AVAILABLE&#10;  ? ++++">operational/tests/test_monitor_history.py:476: in test_saved_monitor_manual_cycle
+    assert hidden["state"] == "DELIVERY_UNAVAILABLE"
+E   AssertionError: assert 'NEW_DELIVERY_AVAILABLE' == 'DELIVERY_UNAVAILABLE'
+E
+E     - DELIVERY_UNAVAILABLE
+E     ?          --
+E     + NEW_DELIVERY_AVAILABLE
+E     ? ++++</failure>
+      <system-out>monitor revocation NEW_DELIVERY_AVAILABLE None reads [404, 404, 404, 404, 404, 404, 404, 404] HTTP 409 {'error': 'ALREADY_REQUESTED'} new jobs 0</system-out>
+    </testcase>
+  </testsuite>
+</testsuites>

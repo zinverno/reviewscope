@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites name="pytest tests">
+  <testsuite name="pytest" errors="0" failures="0" skipped="0" tests="13" time="211.472" timestamp="2026-12-17T01:45:35.361186+00:00">
+    <testcase classname="operational.tests.test_browser_delivery" name="test_cabinet_native[monitors]" time="86.998">
+      <system-out>monitor TLS revocation [{'engine': 'chromium', 'focused': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'fresh': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'status': 409}, {'engine': 'firefox', 'focused': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'fresh': {'newDelivery': False, 'enabled': False, 'guidance': True}, 'status': 409}]</system-out>
+    </testcase>
+    <testcase classname="operational.tests.test_monitor_history" name="test_monitor_history_differential" time="15.725" />
+    <testcase classname="operational.tests.test_monitor_history" name="test_monitor_delta_on_original_deliveries" time="1.862" />
+    <testcase classname="operational.tests.test_monitor_history" name="test_saved_monitor_manual_cycle" time="22.534">
+      <system-out>monitor revocation DELIVERY_UNAVAILABLE UNAVAILABLE reads [404, 404, 404, 404, 404, 404, 404, 404] HTTP 409 {'error': 'job_conflict'} new jobs 0</system-out>
+    </testcase>
+    <testcase classname="operational.tests.test_monitor_import_order" name="test_import_waits_before_source_lock" time="2.601" />
+    <testcase classname="operational.tests.test_monitor_import_order" name="test_monitor_browser_import_waits_before_source_lock" time="3.635" />
+    <testcase classname="operational.tests.test_monitor_lifecycle" name="test_monitor_retention[source]" time="9.605" />
+    <testcase classname="operational.tests.test_monitor_lifecycle" name="test_monitor_retention[project]" time="10.076" />
+    <testcase classname="operational.tests.test_monitor_lifecycle" name="test_monitor_retention[workspace]" time="9.872" />
+    <testcase classname="operational.tests.test_monitor_lifecycle" name="test_monitor_populated_upgrade" time="4.210" />
+    <testcase classname="operational.tests.test_monitor_recovery" name="test_monitor_replay_and_worker_loss" time="24.268" />
+    <testcase classname="operational.tests.test_monitor_recovery" name="test_monitor_edit_and_topic_confirmation_order" time="4.386" />
+    <testcase classname="operational.tests.test_monitor_resources" name="test_monitor_resource[small]" time="11.615" />
+  </testsuite>
+</testsuites>

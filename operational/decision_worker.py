@@ -122,7 +122,7 @@ def run_batches(params, rows, pulse, consume):
                 scores = read()
                 require(isinstance(scores, list) and len(scores) == len(batch))
                 result = []
-                for (version, content_sha, text), score in zip(batch, scores, strict=True):
+                for (version_id, content_sha, text), score in zip(batch, scores, strict=True):
                     require(
                         isinstance(score, dict)
                         and set(score)
@@ -139,7 +139,7 @@ def run_batches(params, rows, pulse, consume):
                     result.append(
                         dict(
                             **score,
-                            version_id=version,
+                            version_id=version_id,
                             content_sha256=content_sha,
                             text_sha256=hashlib.sha256(text.encode()).hexdigest(),
                         )
