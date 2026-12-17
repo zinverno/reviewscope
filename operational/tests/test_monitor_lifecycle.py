@@ -64,6 +64,7 @@ def test_monitor_retention(db, tmp_path, monkeypatch, key, kind):  # noqa: F811
                    id=(SELECT batch_id FROM snapshot WHERE id=%s)""",
             (second,),
         )
+        runs = []
         parent = None
         for sn in (first, second):
             result = query(
@@ -73,14 +74,24 @@ def test_monitor_retention(db, tmp_path, monkeypatch, key, kind):  # noqa: F811
             )
             assert result["code"] == 202
             parent = result["run_id"]
+            runs.append(parent)
             job = conn.execute("SELECT * FROM claim_job()").fetchone()
             assert worker.process(conn, job, Event()) == "succeeded"
+        prepare = """period_prepare(%s,%s,%s,%s,%s,%s,'2025-01-01','2025-02-01',
+            '2025-02-01','2025-03-01','UTC',false,%s,%s)"""
+        pair = (w, p, src, m, *runs)
+        preview = query(reader, prepare, (*pair, None, None))
+        saved = query(reader, prepare, (*pair, uuid4(), preview["digest"]))
+        assert saved["code"] == 201
         target = {"workspace": w, "source": src, "project": p}[kind]
         request = ask(web, w, kind, target, "export")
         handoff = tmp_path / "handoff"
         handoff.mkdir(mode=0o700)
         operator("export", "--request", request["id"], "--root", root, "--owner-handoff", handoff)
         with ZipFile(handoff / (request["id"] + ".zip")) as archive:
+            comparison = json.loads(archive.read("rows/period_comparison.jsonl"))
+            assert "request_key" not in comparison and comparison["digest"] == saved["digest"]
+            assert comparison["document"] == preview["document"]
             receipts = [
                 json.loads(line) for line in archive.read("rows/monitor_receipt.jsonl").splitlines()
             ]
@@ -98,6 +109,7 @@ def test_monitor_retention(db, tmp_path, monkeypatch, key, kind):  # noqa: F811
         frozen = freeze_objects(root, tmp_path, [w, other])
         request = ask(web, w, kind, target, "erase")
         assert request["report"]["tables"]["monitor_run"] == 2
+        assert request["report"]["tables"]["period_comparison"] == 1
         operator(
             "confirm",
             "--request",
@@ -110,6 +122,7 @@ def test_monitor_retention(db, tmp_path, monkeypatch, key, kind):  # noqa: F811
         operator("purge", "--request", request["id"], "--root", root)
 
         def erased(db):
+            assert query(db, "count(*) FROM period_comparison WHERE workspace_id=%s", (w,)) == 0
             assert query(db, "count(*) FROM monitor WHERE monitor_id=%s", (m,)) == 0
             assert query(db, "count(*) FROM monitor_receipt WHERE workspace_id=%s", (w,)) == 0
             assert query(db, "decision_manifest_valid(%s,%s)", (other, other_run))
@@ -124,6 +137,10 @@ def test_monitor_retention(db, tmp_path, monkeypatch, key, kind):  # noqa: F811
                 sql.SQL("REVOKE TEMP ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name))
             )
             assert query(restored, "count(*) FROM monitor_receipt WHERE workspace_id=%s", (w,)) == 2
+            assert (
+                query(restored, "digest FROM period_comparison WHERE id=%s", (saved["id"],))
+                == saved["digest"]
+            )
             token = prepare_copy(restored, frozen, generation("monitors"), digest, seal)
             recover(restored, digest, [token], seal)
             erased(restored)

@@ -22,6 +22,8 @@ jobs:
             artifact: synthetic-cabinet-acceptance
           - check: saved-monitors
             artifact: synthetic-saved-monitors
+          - check: period-resources
+            artifact: synthetic-period-resources
           - check: monitor-resources
             artifact: synthetic-monitor-resources
           - check: topic-discovery
@@ -74,8 +76,10 @@ jobs:
             bash operational/test-isolated.sh -s --tb=short --junitxml="$RS_TEST_BROWSER_OUT/operational.xml" -k 'not (reviewer_context_resource_boundary or reviewer_context_upgrade or decision or test_human or typed_relations or relation_snapshot_profile or topic_discovery or topics or monitor)'
           elif [ "${{ matrix.check }}" = saved-monitors ]; then
             bash operational/test-isolated.sh -s --tb=short --junitxml="$RS_TEST_BROWSER_OUT/monitors.xml" -k 'monitor and not test_monitor_resource'
+          elif [ "${{ matrix.check }}" = period-resources ]; then
+            RS_MEASURE_MONITORS=1 bash operational/test-isolated.sh -s --tb=short --junitxml="$RS_TEST_BROWSER_OUT/periods.xml" -k test_monitor_resource_periods
           elif [ "${{ matrix.check }}" = monitor-resources ]; then
-            RS_MEASURE_MONITORS=1 bash operational/test-isolated.sh -s --tb=short --junitxml="$RS_TEST_BROWSER_OUT/resources.xml" -k test_monitor_resource
+            RS_MEASURE_MONITORS=1 bash operational/test-isolated.sh -s --tb=short --junitxml="$RS_TEST_BROWSER_OUT/resources.xml" -k 'test_monitor_resource and not test_monitor_resource_periods'
           elif [ "${{ matrix.check }}" = topic-discovery ]; then
             RS_MEASURE_TOPICS=1 bash operational/test-isolated.sh -s --tb=short --junitxml="$RS_TEST_BROWSER_OUT/topics.xml" -k 'topic_discovery or (cabinet_native and topics)'
           elif [ "${{ matrix.check }}" = typed-relations ]; then

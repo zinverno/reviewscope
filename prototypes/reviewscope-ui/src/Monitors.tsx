@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PeriodComparisons } from "./PeriodComparisons";
 import type { Api, Detail } from "./Aspects";
 
 type Page<T> = { rows: T[]; total: number; offset: number };
@@ -80,7 +81,7 @@ type Data = {
 	run?: Run;
 	delta?: Page<Delta>;
 };
-type Props = {
+export type Props = {
 	workspace: string;
 	project: string;
 	source: string;
@@ -114,7 +115,15 @@ const states: Record<string, string> = {
 	unlinked_observation: "Новое наблюдение без внешнего ID",
 	initial_observed: "Первое наблюдение",
 };
-export function Monitors({
+export function Monitors(props: Props) {
+	return new URLSearchParams(props.search).has("compare") ? (
+		<PeriodComparisons {...props} />
+	) : (
+		<MonitorDetail {...props} />
+	);
+}
+
+function MonitorDetail({
 	workspace,
 	project,
 	source,
@@ -338,12 +347,18 @@ export function Monitors({
 				)}
 			</nav>
 		);
+	const earlier =
+		selection && snapshots
+			? snapshots.slice(snapshots.indexOf(selection) + 1)
+			: [];
 	const predecessors = previous
 		? data?.history?.rows.filter(
 				(x) =>
 					x.status === "succeeded" &&
 					x.version_id === detail?.version_id &&
-					x.snapshot_id !== snapshot,
+					// The server orders by registration time and delivery id, newest first.
+					(x.run_id === previous ||
+						earlier.some((s) => s.id === x.snapshot_id)),
 			)
 		: [];
 	const lostParent =
@@ -403,6 +418,17 @@ export function Monitors({
 					>
 						Открыть точное определение аспекта
 					</a>
+					<p>
+						<a
+							href={link({
+								compare: "new",
+								monitorRun: "",
+								monitorVersion: "",
+							})}
+						>
+							Сравнить периоды
+						</a>
+					</p>
 					{detail.last_attempt && (
 						<p>
 							Последняя попытка {detail.last_attempt.at} ·{" "}

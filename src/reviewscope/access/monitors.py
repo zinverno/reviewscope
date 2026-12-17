@@ -204,6 +204,10 @@ def install(app, authenticated, key, cookie, local, read_contract, write_contrac
             ):
                 raise HTTPException(503)
 
+    from . import periods
+
+    periods.install(app, base, read, write, authenticated, authorize, checked, command, page, verify_run)
+
     def listing(request, w, p, q, m, section, run=None):
         with authenticated(request) as (cur, actor):
             authorize(cur, actor, request, w, "review_evidence")
