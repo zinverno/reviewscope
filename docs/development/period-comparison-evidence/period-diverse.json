@@ -1,0 +1,86 @@
+[
+  {
+    "profile": "diverse",
+    "n": 10000,
+    "analyzed": false,
+    "plan": {
+      "ms": 321.778,
+      "blocks": 110603,
+      "scans": [
+        [
+          "review_identity",
+          "Index Only Scan",
+          1.0,
+          10000
+        ],
+        [
+          "snapshot_member",
+          "Index Scan",
+          1.0,
+          10000
+        ],
+        [
+          "review_version",
+          "Index Scan",
+          1.0,
+          10000
+        ],
+        [
+          "decision_row",
+          "Index Scan",
+          10000.0,
+          1
+        ]
+      ]
+    },
+    "prepare_ms": 1843.18,
+    "publish_ms": 1631.19,
+    "reopen_ms": 438.28,
+    "page_ms": 501.12,
+    "bytes": 6925,
+    "api_process_peak_kib": 372364,
+    "scorer_calls": 0
+  },
+  {
+    "profile": "diverse",
+    "n": 10000,
+    "analyzed": true,
+    "plan": {
+      "ms": 177.073,
+      "blocks": 72314,
+      "scans": [
+        [
+          "review_identity",
+          "Index Only Scan",
+          1.0,
+          10000
+        ],
+        [
+          "snapshot_member",
+          "Index Scan",
+          1.0,
+          10000
+        ],
+        [
+          "decision_row",
+          "Seq Scan",
+          10000.0,
+          1
+        ],
+        [
+          "review_version",
+          "Seq Scan",
+          20008.0,
+          1
+        ]
+      ]
+    },
+    "prepare_ms": 1210.36,
+    "publish_ms": 1155.15,
+    "reopen_ms": 225.77,
+    "page_ms": 361.49,
+    "bytes": 6925,
+    "api_process_peak_kib": 372364,
+    "scorer_calls": 0
+  }
+]
